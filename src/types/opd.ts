@@ -549,6 +549,7 @@ export type RouteKey =
   | 'audit-logs'
   | 'security-settings'
   | 'error-logs'
+  | 'review-moderation'
   | 'profile';
 
 export interface NavItem {

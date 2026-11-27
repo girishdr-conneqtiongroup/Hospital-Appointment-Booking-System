@@ -23,6 +23,7 @@ import {
   Pill,
   Shield,
   Sliders,
+  Star,
   Stethoscope,
   UserCheck,
   UserCog,
@@ -60,6 +61,7 @@ const ROUTE_ICONS: Record<RouteKey, React.ComponentType<{ className?: string }>>
   'audit-logs': FileSearch,
   'security-settings': Lock,
   'error-logs': AlertTriangle,
+  'review-moderation': Star,
   profile: UserCheck,
 };
 

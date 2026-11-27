@@ -49,6 +49,7 @@ import { SecuritySettingsPage } from './pages/modules/SecuritySettingsPage';
 import { LogsPage } from './pages/modules/LogsPage';
 import { ProfilePage } from './pages/modules/ProfilePage';
 import { AnalyticsPage } from './pages/modules/AnalyticsPage';
+import { ReviewModerationPage } from './pages/modules/ReviewModerationPage';
 import { DoctorShiftModal } from './components/modals/DoctorShiftModal';
 import { DoctorOutcomePromptModal } from './components/modals/DoctorOutcomePromptModal';
 
@@ -76,6 +77,7 @@ const VALID_ROUTES: RouteKey[] = [
   'security-settings',
   'audit-logs',
   'error-logs',
+  'review-moderation',
   'profile',
 ];
 
@@ -585,6 +587,8 @@ function PortalContent() {
         return <LogsPage key="audit-logs" mode="audit" />;
       case 'error-logs':
         return <LogsPage key="error-logs" mode="error" />;
+      case 'review-moderation':
+        return <ReviewModerationPage />;
       case 'profile':
         return <ProfilePage />;
     }

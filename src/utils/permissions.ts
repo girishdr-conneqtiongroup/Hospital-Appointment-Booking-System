@@ -97,6 +97,7 @@ const SUPER_ADMIN_NAV: NavItem[] = [
   { key: 'payments', label: 'Payments', section: 'operations', requiredPermission: 'PAYMENTS:VIEW' },
   { key: 'token-queue', label: 'Token Queue', section: 'operations', requiredPermission: 'TOKEN_QUEUE:VIEW' },
   { key: 'error-logs', label: 'Error Logs', section: 'administration', requiredPermission: 'SYSTEM_SETTINGS:VIEW' },
+  { key: 'review-moderation', label: 'Review Moderation', section: 'administration', requiredPermission: 'DOCTORS:UPDATE' },
 ];
 
 // Dynamic ordered route catalog for Admin, Doctor, Receptionist, Patient.
@@ -243,6 +244,16 @@ function buildDynamicNavCatalog(role: Exclude<RoleName, 'SUPER_ADMIN'>): NavItem
       requiredPermission: 'SYSTEM_SETTINGS:VIEW',
     },
     { key: 'error-logs', label: 'Error Logs', section: 'administration', requiredPermission: 'SYSTEM_SETTINGS:VIEW' },
+    ...(role === 'ADMIN'
+      ? [
+          {
+            key: 'review-moderation' as RouteKey,
+            label: 'Review Moderation',
+            section: 'administration' as const,
+            requiredPermission: 'DOCTORS:UPDATE',
+          },
+        ]
+      : []),
   ];
 
   return items;

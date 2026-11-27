@@ -115,6 +115,11 @@ const MODULE_META: Record<
     summary: 'Monitor backend procedure exceptions and Oracle error traces.',
     oracleObjects: 'GIRISH_ERROR_LOGS · GIRISH_ERROR_LOG',
   },
+  'review-moderation': {
+    title: 'Doctor Review Moderation',
+    summary: 'Inspect all patient feedback across doctors and moderate public visibility.',
+    oracleObjects: 'GIRISH_FB_REVIEWS · GET /feedback/reviews · POST /feedback/reviews/:id/visibility',
+  },
   profile: {
     title: 'My Profile',
     summary: 'View and update your personal contact details and clinical account metadata.',
