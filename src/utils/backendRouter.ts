@@ -691,6 +691,24 @@ export function resolveOicIntegrationRoute(
       resourcePath: cleanPath,
     };
   }
+  // 8. HOSPITAL_FEEDBACK_API (doctor ratings & feedback; only matches feedback/* paths)
+  if (lower === 'feedback/reviews' && upperMethod === 'POST') {
+    return { integrationName: 'HOSPITAL_FEEDBACK_API', version: '1.0', resourcePath: 'reviews' };
+  }
+  if (/^feedback\/reviews\/[^/]+$/.test(lower) && upperMethod === 'PUT') {
+    return {
+      integrationName: 'HOSPITAL_FEEDBACK_API',
+      version: '1.0',
+      resourcePath: cleanPath.replace(/^feedback\//i, ''),
+    };
+  }
+  if (/^feedback\/reviews\/[^/]+\/visibility$/.test(lower) && upperMethod === 'POST') {
+    return {
+      integrationName: 'HOSPITAL_FEEDBACK_API',
+      version: '1.0',
+      resourcePath: cleanPath.replace(/^feedback\//i, ''),
+    };
+  }
 
   return null;
 }

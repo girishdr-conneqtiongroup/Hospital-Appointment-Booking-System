@@ -1,0 +1,53 @@
+diff -u a/server.ts b/server.ts
+--- a/server.ts
++++ b/server.ts
+@@ -136,6 +136,7 @@
+   writeClinicalStore,
+   type PatientNotificationRecord,
+ } from './server/clinicalStore.ts';
++import { registerFeedbackRoutes } from './server/feedbackRoutes.ts';
+ import {
+   mergeByIdWithOraclePriority,
+   mergeShiftMaps,
+@@ -7539,6 +7540,13 @@
+     }
+   });
+ 
++  registerFeedbackRoutes(app, {
++    requireAuth,
++    fetchOrdsJson,
++    fetchOrdsItems,
++    isAdmin: isHospitalAdminOrSuper,
++  });
++
+   if (process.env.NODE_ENV !== 'production') {
+     const vite = await createViteServer({
+       server: { middlewareMode: true },
+diff -u a/src/utils/backendRouter.ts b/src/utils/backendRouter.ts
+--- a/src/utils/backendRouter.ts
++++ b/src/utils/backendRouter.ts
+@@ -692,6 +692,25 @@
+     };
+   }
+ 
++  // 8. HOSPITAL_FEEDBACK_API (doctor ratings & feedback; only matches feedback/* paths)
++  if (lower === 'feedback/reviews' && upperMethod === 'POST') {
++    return { integrationName: 'HOSPITAL_FEEDBACK_API', version: '1.0', resourcePath: 'reviews' };
++  }
++  if (/^feedback\/reviews\/[^/]+$/.test(lower) && upperMethod === 'PUT') {
++    return {
++      integrationName: 'HOSPITAL_FEEDBACK_API',
++      version: '1.0',
++      resourcePath: cleanPath.replace(/^feedback\//i, ''),
++    };
++  }
++  if (/^feedback\/reviews\/[^/]+\/visibility$/.test(lower) && upperMethod === 'POST') {
++    return {
++      integrationName: 'HOSPITAL_FEEDBACK_API',
++      version: '1.0',
++      resourcePath: cleanPath.replace(/^feedback\//i, ''),
++    };
++  }
++
+   return null;
+ }

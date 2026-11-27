@@ -146,5 +146,71 @@
     "refund_percentage": 0,
     "refund_rule_name": "No Refund (<12h)",
     "cancellation_fee": 100
+  },
+  "id:345": {
+    "consultation_mode": "ONLINE",
+    "rescheduled_from_id": null,
+    "appointment_ref": "APT611EFB42E196F44CE",
+    "appointment_id": 345,
+    "patient_id": 1,
+    "slot_id": 25221,
+    "recorded_outcome": null,
+    "outcome_recorded_at": null,
+    "outcome_recorded_by": null,
+    "updated_at": "2026-11-27T04:33:23.543Z"
+  },
+  "ref:APT611EFB42E196F44CE": {
+    "consultation_mode": "ONLINE",
+    "rescheduled_from_id": null,
+    "appointment_ref": "APT611EFB42E196F44CE",
+    "appointment_id": 345,
+    "patient_id": 1,
+    "slot_id": 25221,
+    "recorded_outcome": null,
+    "outcome_recorded_at": null,
+    "outcome_recorded_by": null,
+    "updated_at": "2026-11-27T04:33:23.543Z"
+  },
+  "id:363": {
+    "consultation_mode": "ONLINE",
+    "rescheduled_from_id": null,
+    "appointment_ref": "APT61289591A50295ADE",
+    "appointment_id": 363,
+    "patient_id": 23,
+    "slot_id": 25242,
+    "recorded_outcome": null,
+    "outcome_recorded_at": null,
+    "outcome_recorded_by": null,
+    "updated_at": "2026-11-27T04:36:22.653Z"
+  },
+  "ref:APT61289591A50295ADE": {
+    "consultation_mode": "ONLINE",
+    "rescheduled_from_id": null,
+    "appointment_ref": "APT61289591A50295ADE",
+    "appointment_id": 363,
+    "patient_id": 23,
+    "slot_id": 25242,
+    "recorded_outcome": null,
+    "outcome_recorded_at": null,
+    "outcome_recorded_by": null,
+    "updated_at": "2026-11-27T04:36:22.653Z"
+  },
+  "id:401": {
+    "consultation_mode": "FACE_TO_FACE",
+    "rescheduled_from_id": null,
+    "appointment_ref": "APT6140FECCBB0F218FE",
+    "appointment_id": 401,
+    "patient_id": 101,
+    "slot_id": 25261,
+    "updated_at": "2026-11-27T11:02:26.410Z"
+  },
+  "ref:APT6140FECCBB0F218FE": {
+    "consultation_mode": "FACE_TO_FACE",
+    "rescheduled_from_id": null,
+    "appointment_ref": "APT6140FECCBB0F218FE",
+    "appointment_id": 401,
+    "patient_id": 101,
+    "slot_id": 25261,
+    "updated_at": "2026-11-27T11:02:26.410Z"
   }
 }

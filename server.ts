@@ -136,6 +136,8 @@ import {
   writeClinicalStore,
   type PatientNotificationRecord,
 } from './server/clinicalStore.ts';
+import { registerFeedbackRoutes } from './server/feedbackRoutes.ts';
+
 import {
   mergeByIdWithOraclePriority,
   mergeShiftMaps,
@@ -7537,6 +7539,12 @@ async function startServer() {
         message: err instanceof Error ? err.message : 'ORDS proxy request failed',
       });
     }
+  });
+  registerFeedbackRoutes(app, {
+    requireAuth,
+    fetchOrdsJson,
+    fetchOrdsItems,
+    isAdmin: isHospitalAdminOrSuper,
   });
 
   if (process.env.NODE_ENV !== 'production') {

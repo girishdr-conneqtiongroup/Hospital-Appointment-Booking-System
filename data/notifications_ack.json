@@ -2,9 +2,24 @@
   "DOCTOR:161": [
     "leave-resp-242-APPROVED",
     "doc-appt-363-CONFIRMED",
-    "shift-resp-SCR-20261126054944428-APPROVED"
+    "shift-resp-SCR-20261126054944428-APPROVED",
+    "leave-resp-243-REJECTED"
   ],
   "ADMIN:1": [
-    "leave-req-243"
+    "leave-req-243",
+    "leave-req-261"
+  ],
+  "DOCTOR:66": [
+    "leave-resp-221-REJECTED",
+    "leave-resp-201-APPROVED",
+    "leave-resp-181-REJECTED",
+    "shift-resp-SCR-1795538375790-APPROVED",
+    "leave-resp-161-APPROVED",
+    "shift-resp-SCR-1795525349638-REJECTED",
+    "shift-resp-SCR-1794762901927-APPROVED",
+    "leave-resp-121-APPROVED",
+    "leave-resp-101-REJECTED",
+    "leave-resp-81-APPROVED",
+    "leave-resp-261-APPROVED"
   ]
 }

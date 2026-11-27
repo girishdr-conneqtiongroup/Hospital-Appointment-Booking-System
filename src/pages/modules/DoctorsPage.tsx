@@ -12,7 +12,8 @@ import { DataTable, type DataColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/layout/ConfirmDialog';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
-
+import { DoctorRatingBadge } from '../../components/feedback/DoctorRatingBadge';
+import { feedbackApi, type DoctorRating } from '../../services/feedbackApi';
 export function DoctorsPage() {
   const { user } = useAuth();
   const { notify } = useToast();
@@ -31,7 +32,14 @@ export function DoctorsPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
+  const [ratings, setRatings] = useState<Record<number, DoctorRating>>({});
 
+  useEffect(() => {
+    feedbackApi
+      .doctorRatings()
+      .then((items) => setRatings(Object.fromEntries(items.map((r) => [r.doctor_id, r]))))
+      .catch(() => setRatings({}));
+  }, []);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Doctor | null>(null);
   const [departmentId, setDepartmentId] = useState<string>('');
@@ -256,6 +264,11 @@ export function DoctorsPage() {
           {formatCurrencyInr(row.consultation_fee)}
         </span>
       ),
+    },
+        {
+      key: 'rating',
+      header: 'Rating',
+      render: (row) => <DoctorRatingBadge rating={ratings[row.doctor_id]} />,
     },
     {
       key: 'tele',

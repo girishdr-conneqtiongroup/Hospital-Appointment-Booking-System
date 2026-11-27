@@ -30,7 +30,8 @@ import {
   AppointmentPaymentModal,
   type PaymentModalAppointmentDetails,
 } from '../../components/modals/AppointmentPaymentModal';
-
+import { RateVisitModal } from '../../components/feedback/RateVisitModal';
+import { feedbackApi, type MyReview } from '../../services/feedbackApi';
 interface AppointmentsPageProps {
   mode?: 'list' | 'book' | 'history';
   onModeHandled?: () => void;
@@ -40,7 +41,17 @@ interface AppointmentsPageProps {
 export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }: AppointmentsPageProps) {
   const { user } = useAuth();
   const { notify } = useToast();
+  const [myReviews, setMyReviews] = useState<MyReview[]>([]);
+  const [rateTarget, setRateTarget] = useState<Appointment | null>(null);
 
+  const loadMyReviews = useCallback(() => {
+    if (user?.role !== 'PATIENT') return;
+    feedbackApi.myReviews().then(setMyReviews).catch(() => setMyReviews([]));
+  }, [user?.role]);
+
+  useEffect(() => {
+    loadMyReviews();
+  }, [loadMyReviews]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [slots, setSlots] = useState<Slot[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
@@ -416,6 +427,15 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
               </span>
             )
           )}
+                    {row.status === 'COMPLETED' && user?.role === 'PATIENT' && (
+            <button
+              type="button"
+              onClick={() => setRateTarget(row)}
+              className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+            >
+              {myReviews.some((r) => r.appointment_id === row.appointment_id) ? 'Edit review' : 'Rate visit'}
+            </button>
+          )}
         </div>
       ),
     },
@@ -552,6 +572,14 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
           Use the <strong>Complete</strong> or <strong>No-Show</strong> buttons in the table below to finalize analytics records.
         </div>
       )}
+            <RateVisitModal
+        open={rateTarget !== null}
+        appointmentId={rateTarget?.appointment_id ?? null}
+        doctorName={rateTarget?.doctor_name ?? ''}
+        existing={myReviews.find((r) => r.appointment_id === rateTarget?.appointment_id) ?? null}
+        onClose={() => setRateTarget(null)}
+        onSaved={loadMyReviews}
+      />
 
       <DataTable
         rows={filteredAppointments}

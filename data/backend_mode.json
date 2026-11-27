@@ -1,5 +1,5 @@
 {
-  "mode": "HYBRID",
+  "mode": "OIC",
   "oic_phases": [
     "phase1",
     "phase2",
