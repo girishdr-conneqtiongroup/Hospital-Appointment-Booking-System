@@ -35,6 +35,7 @@ import type { AuthUser, NavItem, PortalNotification, RouteKey } from '../../type
 import { getNavForUser, getRouteLabel, ROLE_LABELS } from '../../utils/permissions';
 import { formatDisplayDateTime } from '../../utils/rules';
 import { BackendToggle } from '../common/BackendToggle';
+import { MedicalCrossLogo, PersonAvatar } from '../common/PersonAvatar';
 import { ConfirmDialog } from './ConfirmDialog';
 
 const ROUTE_ICONS: Record<RouteKey, React.ComponentType<{ className?: string }>> = {
@@ -142,9 +143,10 @@ export function AppShell({
             e.preventDefault();
             handleNavClick('dashboard');
           }}
-          className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         >
-          CarePulse OPD
+          <MedicalCrossLogo className="h-8 w-8" />
+          <span>CarePulse OPD</span>
         </a>
         <button
           type="button"
@@ -172,10 +174,10 @@ export function AppShell({
                       type="button"
                       onClick={() => handleNavClick(item.key)}
                       aria-current={isActive ? 'page' : undefined}
-                      className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors whitespace-nowrap ${
+                      className={`flex w-full items-center gap-3 rounded-r-lg rounded-l-sm border-l-[3px] px-3 py-2 text-left text-sm transition-colors whitespace-nowrap ${
                         isActive
-                          ? 'bg-teal-50 text-teal-900'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          ? 'border-teal-700 bg-teal-50/90 font-semibold text-teal-950'
+                          : 'border-transparent font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
                       }`}
                     >
                       <Icon
@@ -194,12 +196,17 @@ export function AppShell({
         ))}
       </nav>
 
-      <div className="border-t border-slate-200 p-4">
-        <div className="text-sm font-medium text-slate-900 truncate">{user.full_name}</div>
-        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
-          <span>{ROLE_LABELS[user.role]}</span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate">{user.username}</span>
+      <div className="border-t border-slate-200 bg-slate-50/60 p-4">
+        <div className="flex items-center gap-2.5">
+          <PersonAvatar name={user.full_name} size="sm" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-semibold text-slate-900">{user.full_name}</div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
+              <span>{ROLE_LABELS[user.role]}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{user.username}</span>
+            </div>
+          </div>
         </div>
         <button
           type="button"
@@ -307,17 +314,19 @@ export function AppShell({
                           )}
                         </div>
                         <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto">
-                          {notifications.length === 0 ? (
-                            <div className="p-6 text-center text-xs text-slate-500">
-                              No notifications right now.
-                            </div>
-                          ) : (
-                            notifications.slice(0, 15).map((n) => (
+                          {(() => {
+                            const activeNotifications = notifications.filter((n) => !n.read);
+                            if (activeNotifications.length === 0) {
+                              return (
+                                <div className="p-6 text-center text-xs text-slate-500">
+                                  No notifications right now.
+                                </div>
+                              );
+                            }
+                            return activeNotifications.slice(0, 15).map((n) => (
                               <div
                                 key={n.id}
-                                className={`flex items-start justify-between gap-2 px-4 py-3 transition-colors hover:bg-slate-50 ${
-                                  n.read ? 'opacity-70' : 'bg-teal-50/35'
-                                }`}
+                                className="flex items-start justify-between gap-2 bg-teal-50/35 px-4 py-3 transition-colors hover:bg-slate-50"
                               >
                                 <button
                                   type="button"
@@ -328,9 +337,7 @@ export function AppShell({
                                   className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
                                 >
                                   <div className="flex items-center gap-2">
-                                    {!n.read && (
-                                      <span className="h-2 w-2 shrink-0 rounded-full bg-teal-600" />
-                                    )}
+                                    <span className="h-2 w-2 shrink-0 rounded-full bg-teal-600" />
                                     <span className="text-xs font-semibold text-slate-900">
                                       {n.title}
                                     </span>
@@ -347,7 +354,7 @@ export function AppShell({
                                     {formatDisplayDateTime(n.created_at)}
                                   </span>
                                 </button>
-                                {!n.read && onMarkNotificationRead && (
+                                {onMarkNotificationRead && (
                                   <button
                                     type="button"
                                     onClick={() => onMarkNotificationRead([n.id])}
@@ -357,8 +364,8 @@ export function AppShell({
                                   </button>
                                 )}
                               </div>
-                            ))
-                          )}
+                            ));
+                          })()}
                         </div>
                       </div>
                     </>
@@ -366,9 +373,12 @@ export function AppShell({
                 </div>
               )}
 
-              <div className="hidden text-right sm:block">
-                <p className="text-sm font-medium text-slate-900 leading-tight">{user.full_name}</p>
-                <p className="text-xs text-slate-500 leading-tight">{user.email}</p>
+              <div className="hidden items-center gap-2.5 sm:flex">
+                <div className="text-right">
+                  <p className="text-sm font-medium leading-tight text-slate-900">{user.full_name}</p>
+                  <p className="text-xs leading-tight text-slate-500">{user.email}</p>
+                </div>
+                <PersonAvatar name={user.full_name} size="sm" />
               </div>
               <button
                 type="button"

@@ -52,6 +52,39 @@ export function scopeLeavesForUser(
   return [];
 }
 
+export function getNotificationAckKeys(
+  user: Pick<AuthUser, 'user_id' | 'role' | 'doctor_id' | 'patient_id'> & { email?: string | null },
+): string[] {
+  const keys = new Set<string>();
+  keys.add(`${user.role}:${user.user_id}`);
+  if (user.role === 'DOCTOR' && user.doctor_id) {
+    keys.add(`DOCTOR_ID:${user.doctor_id}`);
+  }
+  if (user.role === 'PATIENT' && user.patient_id) {
+    keys.add(`PATIENT_ID:${user.patient_id}`);
+  }
+  if (user.role === 'ADMIN') {
+    keys.add('ROLE:ADMIN');
+  }
+  if (typeof user.email === 'string' && user.email.trim()) {
+    keys.add(`${user.role}_EMAIL:${user.email.trim().toLowerCase()}`);
+  }
+  return Array.from(keys);
+}
+
+export function filterActiveNotifications(
+  notifications: PortalNotification[],
+): PortalNotification[] {
+  const seen = new Set<string>();
+  const active: PortalNotification[] = [];
+  for (const item of notifications) {
+    if (!item || item.read || seen.has(item.id)) continue;
+    seen.add(item.id);
+    active.push(item);
+  }
+  return active;
+}
+
 export function buildScopedPortalNotifications(params: {
   user: Pick<AuthUser, 'user_id' | 'role' | 'doctor_id' | 'patient_id'>;
   shiftChangeRequests: ShiftChangeRequest[];
@@ -69,12 +102,18 @@ export function buildScopedPortalNotifications(params: {
     dismissedIds,
   } = params;
   const list: PortalNotification[] = [];
+  const seenIds = new Set<string>();
+  const pushUnique = (item: PortalNotification) => {
+    if (seenIds.has(item.id)) return;
+    seenIds.add(item.id);
+    list.push(item);
+  };
 
   if (user.role === 'ADMIN') {
     for (const reqItem of shiftChangeRequests) {
       if (reqItem.status === 'PENDING') {
         const id = `shift-req-${reqItem.request_id}`;
-        list.push({
+        pushUnique({
           id,
           category: 'SHIFT_REQUEST',
           title: `Shift change request from ${reqItem.doctor_name}`,
@@ -90,7 +129,7 @@ export function buildScopedPortalNotifications(params: {
     for (const lv of leaves) {
       if (lv.leave_status === 'PENDING') {
         const id = `leave-req-${lv.leave_id}`;
-        list.push({
+        pushUnique({
           id,
           category: 'LEAVE_REQUEST',
           title: `Leave request from ${lv.doctor_name || `Doctor #${lv.doctor_id}`}`,
@@ -108,7 +147,7 @@ export function buildScopedPortalNotifications(params: {
     for (const a of doctorAppointments) {
       if (a.doctor_id === docId && (a.status === 'HELD' || a.status === 'CONFIRMED')) {
         const id = `doc-appt-${a.appointment_id}-${a.status}`;
-        list.push({
+        pushUnique({
           id,
           category: 'NEW_APPOINTMENT',
           title: `Appointment ${a.status.toLowerCase()}: ${a.patient_name}`,
@@ -124,7 +163,7 @@ export function buildScopedPortalNotifications(params: {
     for (const reqItem of shiftChangeRequests) {
       if (reqItem.doctor_id === docId && reqItem.status !== 'PENDING') {
         const id = `shift-resp-${reqItem.request_id}-${reqItem.status}`;
-        list.push({
+        pushUnique({
           id,
           category: 'ADMIN_RESPONSE',
           title: `Shift change request ${reqItem.status.toLowerCase()}`,
@@ -140,7 +179,7 @@ export function buildScopedPortalNotifications(params: {
     for (const lv of leaves) {
       if (lv.doctor_id === docId && (lv.leave_status === 'APPROVED' || lv.leave_status === 'REJECTED')) {
         const id = `leave-resp-${lv.leave_id}-${lv.leave_status}`;
-        list.push({
+        pushUnique({
           id,
           category: 'ADMIN_RESPONSE',
           title: `Leave request ${lv.leave_status.toLowerCase()} by admin`,
@@ -156,7 +195,7 @@ export function buildScopedPortalNotifications(params: {
     const patId = user.patient_id;
     for (const n of patientNotifications) {
       if (n.patient_id !== patId) continue;
-      list.push({
+      pushUnique({
         id: n.id,
         category: n.event_type === 'CREATED' ? 'PRESCRIPTION_CREATED' : 'PRESCRIPTION_UPDATED',
         title: n.title,

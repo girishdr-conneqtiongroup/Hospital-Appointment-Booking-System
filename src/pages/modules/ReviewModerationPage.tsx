@@ -9,6 +9,7 @@ import { DataTable, type DataColumn } from '../../components/common/DataTable';
 import { MissingEndpointBanner } from '../../components/common/MissingEndpointBanner';
 import { StarRating } from '../../components/feedback/StarRating';
 import { UnauthorizedView } from '../../components/layout/UnauthorizedView';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 
 type VisibilityFilter = 'ALL' | 'Y' | 'N';
 type RatingFilter = 'ALL' | '5' | '4' | '3' | '2' | '1';
@@ -150,20 +151,28 @@ export function ReviewModerationPage() {
     {
       key: 'doctor',
       header: 'Doctor',
-      render: (row) => (
-        <span className="font-medium text-slate-900 whitespace-nowrap">
-          {formatDoctorLabel(row)}
-        </span>
-      ),
+      render: (row) => {
+        const docLabel = formatDoctorLabel(row);
+        return (
+          <div className="flex items-center gap-2">
+            <PersonAvatar name={docLabel} size="xs" />
+            <span className="font-medium text-slate-900 whitespace-nowrap">{docLabel}</span>
+          </div>
+        );
+      },
     },
     {
       key: 'patient',
       header: 'Patient',
-      render: (row) => (
-        <span className="text-slate-700 whitespace-nowrap">
-          {row.patient_name || `Patient #${row.patient_id}`}
-        </span>
-      ),
+      render: (row) => {
+        const patientLabel = row.patient_name || `Patient #${row.patient_id}`;
+        return (
+          <div className="flex items-center gap-2">
+            <PersonAvatar name={patientLabel} size="xs" />
+            <span className="text-slate-700 whitespace-nowrap">{patientLabel}</span>
+          </div>
+        );
+      },
     },
     {
       key: 'rating',
@@ -274,27 +283,27 @@ export function ReviewModerationPage() {
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">Total Reviews</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+        <div className="rounded-xl border border-slate-200 border-l-4 border-l-teal-600 bg-white p-4 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total Reviews</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {stats.total}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">Publicly Visible</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
+        <div className="rounded-xl border border-slate-200 border-l-4 border-l-emerald-600 bg-white p-4 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Publicly Visible</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
             {stats.visible}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">Hidden Reviews</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-amber-700 tabular-nums">
+        <div className="rounded-xl border border-slate-200 border-l-4 border-l-amber-500 bg-white p-4 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Hidden Reviews</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-amber-700 tabular-nums">
             {stats.hidden}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">Overall Average</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+        <div className="rounded-xl border border-slate-200 border-l-4 border-l-indigo-600 bg-white p-4 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Overall Average</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {stats.avg === '—' ? '—' : `${stats.avg} / 5`}
           </p>
         </div>

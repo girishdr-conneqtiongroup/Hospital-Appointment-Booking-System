@@ -714,3 +714,66 @@ export function doesDoctorNeedDailySlotsPrompt(
   ).length;
   return activeTodayCount === 0;
 }
+
+export function isDoctorWithinShiftWindow(params: {
+  shiftConfig?: DoctorShiftConfig | null;
+  isOnLeaveToday?: boolean;
+  isActive?: string | null;
+  now?: Date;
+  timeZone?: string;
+}): boolean {
+  const {
+    shiftConfig,
+    isOnLeaveToday = false,
+    isActive = 'Y',
+    now = new Date(),
+    timeZone = DEFAULT_HOSPITAL_TIMEZONE,
+  } = params;
+
+  if (isOnLeaveToday) return false;
+  if (isActive === 'N') return false;
+
+  const cur = getHospitalNowParts(now, timeZone);
+  const todayWeekday = getWeekdayName(cur.isoDate);
+  const yesterdayWeekday = getWeekdayName(addDaysIso(cur.isoDate, -1));
+
+  const sessions =
+    shiftConfig?.sessions && shiftConfig.sessions.length > 0
+      ? shiftConfig.sessions
+      : [
+          { start_time: '09:00', end_time: '13:00' },
+          { start_time: '14:00', end_time: '17:00' },
+        ];
+
+  const workingDays =
+    shiftConfig?.working_days && shiftConfig.working_days.length > 0
+      ? shiftConfig.working_days.map((d) => d.trim().toUpperCase())
+      : [...DEFAULT_WORKING_DAYS];
+
+  const todayIsWorking = workingDays.includes(todayWeekday);
+  const yesterdayWasWorking = workingDays.includes(yesterdayWeekday);
+
+  for (const sess of sessions) {
+    const parsed = computeShiftSession(sess.start_time, sess.end_time);
+    if (!parsed) continue;
+    if (!parsed.crossesMidnight) {
+      if (
+        todayIsWorking &&
+        cur.minutesOfDay >= parsed.startMinutes &&
+        cur.minutesOfDay < parsed.endMinutes
+      ) {
+        return true;
+      }
+    } else {
+      if (todayIsWorking && cur.minutesOfDay >= parsed.startMinutes) {
+        return true;
+      }
+      if (yesterdayWasWorking && cur.minutesOfDay < parsed.endMinutes - 1440) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+

@@ -109,6 +109,8 @@ import {
   buildScopedPortalNotifications,
   canDecideLeaveOrShiftRequest,
   canViewAllShiftChangeRequests,
+  filterActiveNotifications,
+  getNotificationAckKeys,
   scopeLeavesForUser,
   shouldIncludePendingApprovalsCount,
 } from './src/utils/notifications.ts';
@@ -3178,9 +3180,21 @@ async function startServer() {
     }
   });
 
-  async function buildNotificationsForUser(user: AuthUser): Promise<PortalNotification[]> {
-    const ackKey = `${user.role}:${user.user_id}`;
-    const dismissed = new Set(readNotificationAcks()[ackKey] || []);
+  function getDismissedSetForUser(
+    user: AuthUser,
+    acks = readNotificationAcks(),
+  ): Set<string> {
+    const dismissed = new Set<string>();
+    for (const key of getNotificationAckKeys(user)) {
+      for (const id of acks[key] || []) {
+        dismissed.add(id);
+      }
+    }
+    return dismissed;
+  }
+
+  async function buildAllNotificationsForUser(user: AuthUser): Promise<PortalNotification[]> {
+    const dismissed = getDismissedSetForUser(user);
 
     if (user.role === 'ADMIN') {
       const [shiftStore, leaves] = await Promise.all([
@@ -3238,12 +3252,20 @@ async function startServer() {
     return [];
   }
 
+  async function buildNotificationsForUser(user: AuthUser): Promise<PortalNotification[]> {
+    const all = await buildAllNotificationsForUser(user);
+    return filterActiveNotifications(all);
+  }
+
   app.get('/api/notifications', requireAuth, async (req, res) => {
     const user = (req as Request & { authUser: AuthUser }).authUser;
     try {
       const notifications = await buildNotificationsForUser(user);
-      const unreadCount = notifications.filter((n) => !n.read).length;
-      res.json({ status: 'success', unread_count: unreadCount, notifications });
+      res.json({
+        status: 'success',
+        unread_count: notifications.length,
+        notifications,
+      });
     } catch (err) {
       res.status(502).json({
         status: 'error',
@@ -3255,26 +3277,39 @@ async function startServer() {
   async function handleNotificationAck(req: Request, res: Response): Promise<void> {
     const user = (req as Request & { authUser: AuthUser }).authUser;
     try {
-      const notifications = await buildNotificationsForUser(user);
+      const notifications = await buildAllNotificationsForUser(user);
+      const ackKeys = getNotificationAckKeys(user);
       const acks = readNotificationAcks();
-      const ackKey = `${user.role}:${user.user_id}`;
-      const curSet = new Set(acks[ackKey] || []);
+      const curSet = getDismissedSetForUser(user, acks);
+
       if (req.body?.all) {
         for (const n of notifications) curSet.add(n.id);
+        if (Array.isArray(req.body?.ids)) {
+          for (const id of req.body.ids) {
+            if (typeof id === 'string' && id.trim()) curSet.add(id.trim());
+          }
+        }
       } else if (Array.isArray(req.body?.ids)) {
         for (const id of req.body.ids) {
-          if (typeof id === 'string') curSet.add(id);
+          if (typeof id === 'string' && id.trim()) curSet.add(id.trim());
         }
-      } else if (typeof req.body?.id === 'string') {
-        curSet.add(req.body.id);
+      } else if (typeof req.body?.id === 'string' && req.body.id.trim()) {
+        curSet.add(req.body.id.trim());
       }
-      acks[ackKey] = Array.from(curSet);
+
+      const nextIds = Array.from(curSet);
+      for (const k of ackKeys) {
+        acks[k] = nextIds;
+      }
       writeNotificationAcks(acks);
-      const updated = notifications.map((n) => ({ ...n, read: curSet.has(n.id) }));
+
+      const remaining = filterActiveNotifications(
+        notifications.map((n) => ({ ...n, read: curSet.has(n.id) })),
+      );
       res.json({
         status: 'success',
-        unread_count: updated.filter((n) => !n.read).length,
-        notifications: updated,
+        unread_count: remaining.length,
+        notifications: remaining,
       });
     } catch (err) {
       res.status(502).json({

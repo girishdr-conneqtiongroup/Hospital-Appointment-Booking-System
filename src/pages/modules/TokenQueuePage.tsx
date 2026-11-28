@@ -112,7 +112,7 @@ export function TokenQueuePage() {
       key: 'token',
       header: 'Token',
       render: (row) => (
-        <span className="font-mono text-sm font-semibold text-teal-800 tabular-nums">
+        <span className="inline-flex items-center rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 font-mono text-xs font-bold text-teal-800 tabular-nums">
           #{row.token_number}
         </span>
       ),
@@ -121,13 +121,19 @@ export function TokenQueuePage() {
       key: 'appt',
       header: 'Appointment Ref',
       render: (row) => (
-        <span className="font-mono text-xs text-slate-800 tabular-nums">{row.appointment_ref}</span>
+        <span className="font-mono text-xs font-medium text-slate-800 tabular-nums">
+          {row.appointment_ref}
+        </span>
       ),
     },
     {
       key: 'dept',
       header: 'Department',
-      render: (row) => <span className="font-medium text-slate-900">{row.department_name}</span>,
+      render: (row) => (
+        <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-800">
+          {row.department_name}
+        </span>
+      ),
     },
     {
       key: 'date',

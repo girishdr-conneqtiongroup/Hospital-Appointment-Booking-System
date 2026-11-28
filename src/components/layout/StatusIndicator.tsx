@@ -21,8 +21,8 @@ export function StatusIndicator({ status, label }: StatusIndicatorProps) {
     normalized === 'REFUNDED'
   ) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap">
-        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 whitespace-nowrap">
+        <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600" aria-hidden="true" />
         <span>{displayLabel}</span>
       </span>
     );
@@ -37,8 +37,8 @@ export function StatusIndicator({ status, label }: StatusIndicatorProps) {
     normalized === 'REFUND_PENDING'
   ) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap">
-        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+        <Clock className="h-3 w-3 shrink-0 text-amber-600" aria-hidden="true" />
         <span>
           {label ?? (normalized === 'REFUND_PENDING' ? 'WILL REFUND IN 2H' : normalized.replaceAll('_', ' '))}
         </span>
@@ -47,8 +47,8 @@ export function StatusIndicator({ status, label }: StatusIndicatorProps) {
   }
 
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 whitespace-nowrap">
-      <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-800 whitespace-nowrap">
+      <XCircle className="h-3 w-3 shrink-0 text-rose-600" aria-hidden="true" />
       <span>{displayLabel}</span>
     </span>
   );

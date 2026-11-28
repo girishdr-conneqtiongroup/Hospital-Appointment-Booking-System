@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, CheckCircle2, Clock, Search, ShieldCheck, Stethoscope, Users } from 'lucide-react';
+import { CalendarClock, CheckCircle2, Clock, Search, ShieldCheck, Users } from 'lucide-react';
 import type {
   Appointment,
   Department,
@@ -20,6 +20,7 @@ import {
   isSlotEndExpired,
 } from '../../utils/calendar';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { DoctorSlotCalendar } from '../../components/calendar/DoctorSlotCalendar';
 import { DoctorShiftModal } from '../../components/modals/DoctorShiftModal';
 
@@ -269,7 +270,7 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
 
       {/* Doctor's Own Shift Banner */}
       {isDoctor && activeDoctorShift && (
-        <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 rounded-xl border border-teal-200/80 bg-gradient-to-r from-teal-50/70 to-white px-4 py-3.5 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <ShieldCheck className="h-4 w-4 text-teal-700" aria-hidden="true" />
             <span className="font-medium text-slate-700">Registered Shift:</span>
@@ -348,8 +349,11 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
                     }`}
                   >
                     <div className="flex w-full items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-                        <Stethoscope className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                      <span className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                        <PersonAvatar
+                          name={`Dr. ${doc.first_name} ${doc.last_name}`}
+                          size="xs"
+                        />
                         <span>
                           Dr. {doc.first_name} {doc.last_name}
                         </span>
@@ -380,18 +384,25 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
       {activeCalendarDoctor && (
         <div ref={doctorDetailRef} className="space-y-5 scroll-mt-20">
           {/* Open & Booked Slots Overview Card for the clicked doctor */}
-          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
-            <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900">
-                  Dr. {activeCalendarDoctor.first_name} {activeCalendarDoctor.last_name} — Open &amp; Booked Slots
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-600">
-                  {deptNameById.get(activeCalendarDoctor.department_id) || 'OPD'}
-                  {activeDoctorShift
-                    ? ` · Shift: ${formatShiftSummary(activeDoctorShift.sessions, activeDoctorShift.slot_duration_mins)}`
-                    : ''}
-                </p>
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] sm:p-5">
+            <div className="flex flex-col gap-3 rounded-xl border border-teal-100 bg-gradient-to-r from-teal-50/70 to-white p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3.5">
+                <PersonAvatar
+                  name={`Dr. ${activeCalendarDoctor.first_name} ${activeCalendarDoctor.last_name}`}
+                  size="md"
+                  statusDot={activeCalendarDoctor.is_active === 'N' ? 'offline' : 'online'}
+                />
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Dr. {activeCalendarDoctor.first_name} {activeCalendarDoctor.last_name} — Open &amp; Booked Slots
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    {deptNameById.get(activeCalendarDoctor.department_id) || 'OPD'}
+                    {activeDoctorShift
+                      ? ` · Shift: ${formatShiftSummary(activeDoctorShift.sessions, activeDoctorShift.slot_duration_mins)}`
+                      : ''}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-mono text-xs font-medium text-emerald-800">
@@ -445,13 +456,13 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
             ) : (
               <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <thead className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     <tr>
-                      <th className="px-4 py-2.5">Date</th>
-                      <th className="px-4 py-2.5">Time Window</th>
-                      <th className="px-4 py-2.5">Booking Details</th>
-                      <th className="px-4 py-2.5 text-right">Booked</th>
-                      <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">Time Window</th>
+                      <th className="px-4 py-3">Booking Details</th>
+                      <th className="px-4 py-3 text-right">Booked</th>
+                      <th className="px-4 py-3">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -460,25 +471,36 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
                       const isBooked = slot.booked_patients > 0 || slot.status === 'SOLD_OUT';
                       const appt = apptBySlotId.get(slot.slot_id);
                       return (
-                        <tr key={slot.slot_id} className="hover:bg-slate-50">
-                          <td className="px-4 py-2.5 font-mono text-xs text-slate-800 tabular-nums whitespace-nowrap">
+                        <tr
+                          key={slot.slot_id}
+                          className="transition-colors duration-150 hover:bg-teal-50/35"
+                        >
+                          <td className="px-4 py-3 font-mono text-xs text-slate-800 tabular-nums whitespace-nowrap">
                             {formatDisplayDate(slot.slot_date)}
                             {dStr === todayIso ? ' (Today)' : ''}
                           </td>
-                          <td className="px-4 py-2.5 font-mono text-xs font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                          <td className="px-4 py-3 font-mono text-xs font-medium text-slate-900 tabular-nums whitespace-nowrap">
                             {slot.start_time} – {slot.end_time}
                           </td>
-                          <td className="px-4 py-2.5 text-xs text-slate-600">
-                            {appt
-                              ? `${appt.patient_name} (${appt.appointment_ref})`
-                              : isBooked
-                                ? 'Booked appointment'
-                                : 'Open for patient booking'}
+                          <td className="px-4 py-3 text-xs text-slate-600">
+                            {appt ? (
+                              <div className="flex items-center gap-2">
+                                <PersonAvatar name={appt.patient_name} size="xs" />
+                                <span>
+                                  <span className="font-medium text-slate-900">{appt.patient_name}</span>{' '}
+                                  <span className="font-mono text-slate-500">({appt.appointment_ref})</span>
+                                </span>
+                              </div>
+                            ) : isBooked ? (
+                              'Booked appointment'
+                            ) : (
+                              'Open for patient booking'
+                            )}
                           </td>
-                          <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-700 tabular-nums">
+                          <td className="px-4 py-3 text-right font-mono text-xs text-slate-700 tabular-nums">
                             {slot.booked_patients}/{slot.max_patients_per_slot}
                           </td>
-                          <td className="px-4 py-2.5">
+                          <td className="px-4 py-3">
                             <StatusIndicator status={isBooked ? 'BOOKED' : slot.status} />
                           </td>
                         </tr>

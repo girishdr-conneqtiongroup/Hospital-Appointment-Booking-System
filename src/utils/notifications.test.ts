@@ -5,6 +5,8 @@ import {
   buildScopedPortalNotifications,
   canDecideLeaveOrShiftRequest,
   canViewAllShiftChangeRequests,
+  filterActiveNotifications,
+  getNotificationAckKeys,
   scopeLeavesForUser,
   shouldIncludePendingApprovalsCount,
   type PatientNotificationLike,
@@ -257,4 +259,67 @@ test('queue and dashboard helpers strictly block doctors, receptionists, and pat
   );
   assert.equal(scopeLeavesForUser(LEAVES, { role: 'RECEPTIONIST', doctor_id: null }).length, 0);
   assert.equal(scopeLeavesForUser(LEAVES, { role: 'PATIENT', doctor_id: null }).length, 0);
+});
+
+test('getNotificationAckKeys yields shared canonical keys across different session user_ids', () => {
+  const session1Keys = getNotificationAckKeys({
+    user_id: 161,
+    role: 'DOCTOR',
+    doctor_id: 2,
+    patient_id: null,
+    email: 'priya@hospital.com',
+  });
+  const session2Keys = getNotificationAckKeys({
+    user_id: 21,
+    role: 'DOCTOR',
+    doctor_id: 2,
+    patient_id: null,
+    email: 'priya@hospital.com',
+  });
+  assert.ok(session1Keys.includes('DOCTOR_ID:2'));
+  assert.ok(session2Keys.includes('DOCTOR_ID:2'));
+  assert.ok(session1Keys.includes('DOCTOR_EMAIL:priya@hospital.com'));
+  assert.ok(session2Keys.includes('DOCTOR_EMAIL:priya@hospital.com'));
+
+  const patKeys = getNotificationAckKeys({
+    user_id: 2001,
+    role: 'PATIENT',
+    doctor_id: null,
+    patient_id: 1,
+    email: 'john.doe@example.com',
+  });
+  assert.ok(patKeys.includes('PATIENT_ID:1'));
+  assert.ok(patKeys.includes('PATIENT_EMAIL:john.doe@example.com'));
+});
+
+test('buildScopedPortalNotifications deduplicates identical IDs and filterActiveNotifications excludes read items', () => {
+  const duplicatedPatientNotifs: PatientNotificationLike[] = [
+    PATIENT_NOTIFS[0],
+    { ...PATIENT_NOTIFS[0] },
+    {
+      id: 'rx-notif-3',
+      patient_id: 1,
+      prescription_id: 'RX-3',
+      event_type: 'UPDATED',
+      title: 'Prescription Updated',
+      message: 'Check updated dosage',
+      doctor_name: 'Dr. Priya Sharma',
+      appointment_ref: 'APT705',
+      created_at: '2026-11-25T14:00:00.000Z',
+    },
+  ];
+
+  const built = buildScopedPortalNotifications({
+    user: { user_id: 42, role: 'PATIENT', doctor_id: null, patient_id: 1 },
+    shiftChangeRequests: [],
+    leaves: [],
+    doctorAppointments: [],
+    patientNotifications: duplicatedPatientNotifs,
+    dismissedIds: new Set(['rx-notif-1']),
+  });
+
+  assert.equal(built.length, 2);
+  const active = filterActiveNotifications(built);
+  assert.equal(active.length, 1);
+  assert.equal(active[0].id, 'rx-notif-3');
 });

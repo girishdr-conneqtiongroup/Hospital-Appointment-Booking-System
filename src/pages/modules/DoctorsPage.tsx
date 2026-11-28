@@ -12,6 +12,7 @@ import { DataTable, type DataColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/layout/ConfirmDialog';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { DoctorRatingBadge } from '../../components/feedback/DoctorRatingBadge';
 import { feedbackApi, type DoctorRating } from '../../services/feedbackApi';
 export function DoctorsPage() {
@@ -233,18 +234,24 @@ export function DoctorsPage() {
     {
       key: 'name',
       header: 'Doctor',
-      render: (row) => (
-        <button
-          type="button"
-          onClick={() => setInspectDoctor(row)}
-          className="text-left group"
-        >
-          <p className="font-medium text-slate-900 group-hover:text-teal-700 group-hover:underline">
-            Dr. {row.first_name} {row.last_name}
-          </p>
-          <p className="text-xs text-slate-500">{row.specialization || 'General OPD'}</p>
-        </button>
-      ),
+      render: (row) => {
+        const docName = `Dr. ${row.first_name} ${row.last_name}`;
+        return (
+          <button
+            type="button"
+            onClick={() => setInspectDoctor(row)}
+            className="flex items-center gap-2.5 text-left group"
+          >
+            <PersonAvatar name={docName} size="xs" />
+            <div>
+              <p className="font-medium text-slate-900 group-hover:text-teal-700 group-hover:underline">
+                {docName}
+              </p>
+              <p className="text-xs text-slate-500">{row.specialization || 'General OPD'}</p>
+            </div>
+          </button>
+        );
+      },
     },
     {
       key: 'dept',

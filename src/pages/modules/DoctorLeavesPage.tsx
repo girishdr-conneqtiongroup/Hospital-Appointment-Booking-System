@@ -7,6 +7,7 @@ import { useToast } from '../../context/ToastContext';
 import { hasModulePermission } from '../../utils/permissions';
 import { formatDisplayDate, formatDisplayDateTime } from '../../utils/rules';
 import { DataTable, type DataColumn } from '../../components/common/DataTable';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { Modal } from '../../components/common/Modal';
 import { MissingEndpointBanner } from '../../components/common/MissingEndpointBanner';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
@@ -163,11 +164,16 @@ export function DoctorLeavesPage() {
     {
       key: 'doctor',
       header: 'Doctor',
-      render: (row) => (
-        <span className="font-medium text-slate-900">
-          {row.doctor_name || doctorNameMap.get(row.doctor_id) || `Doctor #${row.doctor_id}`}
-        </span>
-      ),
+      render: (row) => {
+        const docName =
+          row.doctor_name || doctorNameMap.get(row.doctor_id) || `Doctor #${row.doctor_id}`;
+        return (
+          <div className="flex items-center gap-2.5">
+            <PersonAvatar name={docName} size="sm" />
+            <span className="font-medium text-slate-900">{docName}</span>
+          </div>
+        );
+      },
     },
     {
       key: 'dates',

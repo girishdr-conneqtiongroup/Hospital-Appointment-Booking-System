@@ -11,6 +11,7 @@ import { DataTable, type DataColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { MissingEndpointBanner } from '../../components/common/MissingEndpointBanner';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 
 export function ApprovalsPage() {
   const { user } = useAuth();
@@ -155,9 +156,12 @@ export function ApprovalsPage() {
       key: 'doctor',
       header: 'Doctor',
       render: (row) => (
-        <div>
-          <p className="font-medium text-slate-900">{row.doctor_name}</p>
-          <p className="font-mono text-[11px] text-slate-500">{row.request_id}</p>
+        <div className="flex items-center gap-2.5">
+          <PersonAvatar name={row.doctor_name} size="xs" />
+          <div>
+            <p className="font-medium text-slate-900">{row.doctor_name}</p>
+            <p className="font-mono text-[11px] text-slate-500">{row.request_id}</p>
+          </div>
         </div>
       ),
     },
@@ -252,14 +256,18 @@ export function ApprovalsPage() {
     {
       key: 'doctor',
       header: 'Doctor',
-      render: (row) => (
-        <div>
-          <p className="font-medium text-slate-900">
-            {row.doctor_name || doctorNameMap.get(row.doctor_id) || `Doctor #${row.doctor_id}`}
-          </p>
-          <p className="font-mono text-[11px] text-slate-500">Leave #{row.leave_id}</p>
-        </div>
-      ),
+      render: (row) => {
+        const docLabel = row.doctor_name || doctorNameMap.get(row.doctor_id) || `Doctor #${row.doctor_id}`;
+        return (
+          <div className="flex items-center gap-2.5">
+            <PersonAvatar name={docLabel} size="xs" />
+            <div>
+              <p className="font-medium text-slate-900">{docLabel}</p>
+              <p className="font-mono text-[11px] text-slate-500">Leave #{row.leave_id}</p>
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: 'dates',

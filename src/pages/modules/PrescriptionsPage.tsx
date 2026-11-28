@@ -14,6 +14,7 @@ import {
   formatDisplayDateTime,
 } from '../../utils/rules';
 import { DataTable, type DataColumn } from '../../components/common/DataTable';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/layout/ConfirmDialog';
 import { ConsultationModeBadge, StatusIndicator } from '../../components/layout/StatusIndicator';
@@ -362,9 +363,12 @@ export function PrescriptionsPage() {
       key: 'patient',
       header: 'Patient & Doctor',
       render: (row) => (
-        <div>
-          <p className="font-medium text-slate-900">{row.patient_name}</p>
-          <p className="text-xs text-slate-500">{row.doctor_name}</p>
+        <div className="flex items-center gap-2.5">
+          <PersonAvatar name={row.patient_name} size="sm" />
+          <div>
+            <p className="font-medium text-slate-900">{row.patient_name}</p>
+            <p className="text-xs text-slate-500">{row.doctor_name}</p>
+          </div>
         </div>
       ),
     },
@@ -497,6 +501,7 @@ export function PrescriptionsPage() {
                   className="flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <PersonAvatar name={appt.patient_name} size="xs" />
                     <span className="font-mono font-semibold text-slate-900">
                       {appt.appointment_ref}
                     </span>
@@ -574,10 +579,13 @@ export function PrescriptionsPage() {
       >
         {inspectRx && (
           <div className="space-y-4 text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
-              <div>
-                <p className="text-xs text-slate-500">Diagnosis</p>
-                <p className="font-semibold text-slate-900">{inspectRx.diagnosis}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/70 bg-gradient-to-r from-teal-50/70 to-white px-4 py-3">
+              <div className="flex items-center gap-3">
+                <PersonAvatar name={inspectRx.patient_name} size="md" />
+                <div>
+                  <p className="text-xs text-slate-500">Diagnosis</p>
+                  <p className="font-semibold text-slate-900">{inspectRx.diagnosis}</p>
+                </div>
               </div>
               <StatusIndicator status={inspectRx.status} />
             </div>

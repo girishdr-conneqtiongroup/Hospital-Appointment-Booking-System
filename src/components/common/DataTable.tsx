@@ -51,9 +51,9 @@ export function DataTable<T>({
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white">
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
       {(onSearchChange || filters) && (
-        <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/40 p-4 sm:flex-row sm:items-center sm:justify-between">
           {onSearchChange && (
             <div className="relative w-full sm:max-w-sm">
               <Search
@@ -92,7 +92,7 @@ export function DataTable<T>({
         <>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+              <thead className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
                   {columns.map((col) => (
                     <th
@@ -108,7 +108,10 @@ export function DataTable<T>({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {pageItems.map((row) => (
-                  <tr key={getRowKey(row)} className="hover:bg-slate-50">
+                  <tr
+                    key={getRowKey(row)}
+                    className="transition-colors duration-150 hover:bg-teal-50/35"
+                  >
                     {columns.map((col) => (
                       <td
                         key={col.key}

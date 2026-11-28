@@ -35,6 +35,7 @@ import {
 import { DataTable, type DataColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 
 const ALL_ROLES: RoleName[] = ['SUPER_ADMIN', 'ADMIN', 'DOCTOR', 'RECEPTIONIST', 'PATIENT'];
 
@@ -365,19 +366,22 @@ export function UsersRolesPage() {
       key: 'user',
       header: 'User Account',
       render: (row) => (
-        <div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-medium text-slate-900">{row.full_name}</span>
-            {row.is_protected && (
-              <span className="inline-flex items-center gap-1 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                Protected Root
-              </span>
-            )}
+        <div className="flex items-center gap-2.5">
+          <PersonAvatar name={row.full_name} size="xs" />
+          <div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-slate-900">{row.full_name}</span>
+              {row.is_protected && (
+                <span className="inline-flex items-center gap-1 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                  Protected Root
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500">
+              {row.email} · <span className="font-mono">{row.username}</span>
+            </p>
           </div>
-          <p className="text-xs text-slate-500">
-            {row.email} · <span className="font-mono">{row.username}</span>
-          </p>
         </div>
       ),
     },
@@ -549,27 +553,27 @@ export function UsersRolesPage() {
 
       {/* Live Status Summary Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <p className="text-xs font-medium text-slate-500">Total Accounts</p>
-          <p className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
+        <div className="rounded-xl border border-slate-200 border-l-4 border-l-teal-600 bg-white px-4 py-3.5 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total Accounts</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
             {summaryCounts.total}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <p className="text-xs font-medium text-slate-500">Active</p>
-          <p className="mt-1 font-mono text-xl font-semibold text-emerald-700 tabular-nums">
+        <div className="rounded-xl border border-slate-200 border-l-4 border-l-emerald-600 bg-white px-4 py-3.5 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Active</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
             {summaryCounts.active}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <p className="text-xs font-medium text-slate-500">Inactive</p>
-          <p className="mt-1 font-mono text-xl font-semibold text-slate-700 tabular-nums">
+        <div className="rounded-xl border border-slate-200 border-l-4 border-l-slate-500 bg-white px-4 py-3.5 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Inactive</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-slate-700 tabular-nums">
             {summaryCounts.inactive}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <p className="text-xs font-medium text-slate-500">Suspended</p>
-          <p className="mt-1 font-mono text-xl font-semibold text-red-700 tabular-nums">
+        <div className="rounded-xl border border-slate-200 border-l-4 border-l-rose-600 bg-white px-4 py-3.5 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Suspended</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-red-700 tabular-nums">
             {summaryCounts.suspended}
           </p>
         </div>

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Bell, CalendarPlus, CheckCheck, ChevronRight, ClipboardCheck } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider, useToast } from './context/ToastContext';
@@ -112,6 +112,8 @@ function PortalContent() {
   const [outcomeCheckNow, setOutcomeCheckNow] = useState<number>(() => Date.now());
   const [notifications, setNotifications] = useState<PortalNotification[]>([]);
   const [quickGenerating, setQuickGenerating] = useState(false);
+  const notifReqSeqRef = useRef(0);
+  const dismissedNotifIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const onHashChange = () => {
@@ -137,9 +139,14 @@ function PortalContent() {
       setNotifications([]);
       return;
     }
+    const seq = ++notifReqSeqRef.current;
     try {
       const res = await apiClient.getNotifications();
-      setNotifications(res.notifications || []);
+      if (seq !== notifReqSeqRef.current) return;
+      const next = (res.notifications || []).filter(
+        (n) => !n.read && !dismissedNotifIdsRef.current.has(n.id),
+      );
+      setNotifications(next);
     } catch {
       // Ignore transient notification fetch error
     }
@@ -167,6 +174,8 @@ function PortalContent() {
   }, [user, notify, loadNotifications]);
 
   useEffect(() => {
+    dismissedNotifIdsRef.current.clear();
+    notifReqSeqRef.current += 1;
     if (user) {
       loadDashboard();
     } else {
@@ -376,37 +385,55 @@ function PortalContent() {
     setNotifPopupDismissedForUser(user.user_id);
     navigate(notif.route);
     if (!notif.read) {
+      notifReqSeqRef.current += 1;
+      dismissedNotifIdsRef.current.add(notif.id);
+      setNotifications((prev) => prev.filter((item) => item.id !== notif.id));
       try {
         const res = await apiClient.dismissNotifications({ ids: [notif.id] });
-        setNotifications(res.notifications);
-      } catch {
-        setNotifications((prev) =>
-          prev.map((item) => (item.id === notif.id ? { ...item, read: true } : item)),
+        setNotifications(
+          (res.notifications || []).filter(
+            (item) => !item.read && !dismissedNotifIdsRef.current.has(item.id),
+          ),
         );
+      } catch {
+        // Optimistic dismissal already removed item from state
       }
     }
   };
 
   const handleMarkNotificationRead = async (ids: string[]) => {
     if (ids.length === 0) return;
+    notifReqSeqRef.current += 1;
+    const idSet = new Set(ids);
+    for (const id of ids) dismissedNotifIdsRef.current.add(id);
+    setNotifications((prev) => prev.filter((item) => !idSet.has(item.id)));
     try {
       const res = await apiClient.dismissNotifications({ ids });
-      setNotifications(res.notifications);
-    } catch {
-      const idSet = new Set(ids);
-      setNotifications((prev) =>
-        prev.map((item) => (idSet.has(item.id) ? { ...item, read: true } : item)),
+      setNotifications(
+        (res.notifications || []).filter(
+          (item) => !item.read && !dismissedNotifIdsRef.current.has(item.id),
+        ),
       );
+    } catch {
+      // Optimistic removal already updated state
     }
   };
 
   const handleDismissAllNotifications = async () => {
     setNotifPopupDismissedForUser(user.user_id);
+    notifReqSeqRef.current += 1;
+    const currentIds = notifications.map((n) => n.id);
+    for (const id of currentIds) dismissedNotifIdsRef.current.add(id);
+    setNotifications([]);
     try {
-      const res = await apiClient.dismissNotifications({ all: true });
-      setNotifications(res.notifications);
+      const res = await apiClient.dismissNotifications({ all: true, ids: currentIds });
+      setNotifications(
+        (res.notifications || []).filter(
+          (item) => !item.read && !dismissedNotifIdsRef.current.has(item.id),
+        ),
+      );
     } catch {
-      setNotifications((prev) => prev.map((item) => ({ ...item, read: true })));
+      // Optimistic clear already updated state
     }
   };
 

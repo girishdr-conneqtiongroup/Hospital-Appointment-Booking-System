@@ -22,6 +22,7 @@ import {
   isRefundCompletionDue,
 } from '../../utils/refunds';
 import { DataTable, type DataColumn } from '../../components/common/DataTable';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/layout/ConfirmDialog';
 import { StatusIndicator, ConsultationModeBadge } from '../../components/layout/StatusIndicator';
@@ -317,7 +318,12 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
     {
       key: 'patient',
       header: 'Patient',
-      render: (row) => <span className="font-medium text-slate-900">{row.patient_name}</span>,
+      render: (row) => (
+        <div className="flex items-center gap-2.5">
+          <PersonAvatar name={row.patient_name} size="sm" />
+          <span className="font-medium text-slate-900">{row.patient_name}</span>
+        </div>
+      ),
     },
     {
       key: 'doctor',

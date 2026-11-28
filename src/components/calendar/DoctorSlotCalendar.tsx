@@ -335,7 +335,7 @@ export function DoctorSlotCalendar({
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Monthly Calendar */}
-        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 lg:col-span-5">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] sm:p-5 lg:col-span-5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-2 text-base font-semibold text-slate-900">
@@ -407,36 +407,43 @@ export function DoctorSlotCalendar({
                     setSelectedKeys([]);
                   }}
                   aria-label={`Select ${cell.isoDate}`}
-                  className={`flex min-h-[54px] flex-col items-center justify-between rounded-lg border p-1.5 text-xs transition-colors ${
+                  className={`flex min-h-[60px] flex-col items-center justify-between rounded-xl border p-1.5 text-xs transition-all ${
                     isSelected
-                      ? 'border-teal-700 bg-teal-50 text-teal-950 ring-2 ring-teal-700/20'
+                      ? 'border-teal-600 bg-teal-50/90 text-teal-950 ring-2 ring-teal-600/20 shadow-2xs'
                       : cell.isToday
-                        ? 'border-teal-300 bg-white text-slate-900 hover:bg-slate-50'
+                        ? 'border-teal-300 bg-teal-50/25 text-slate-900 hover:bg-teal-50/50'
                         : cell.inCurrentMonth
-                          ? 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-                          : 'border-slate-100 bg-slate-50/50 text-slate-400 hover:bg-slate-50'
-                  } ${cell.isPast ? 'opacity-60' : ''}`}
+                          ? 'border-slate-200/80 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50/80'
+                          : 'border-slate-100 bg-slate-50/40 text-slate-400 hover:bg-slate-50'
+                  } ${cell.isPast ? 'opacity-55' : ''}`}
                 >
                   <span
                     className={`font-mono text-xs tabular-nums ${
-                      cell.isToday ? 'font-bold text-teal-700' : 'font-medium'
+                      cell.isToday ? 'font-bold text-teal-700' : 'font-semibold'
                     }`}
                   >
                     {cell.dayNumber}
                   </span>
                   {onLeave ? (
-                    <span className="rounded bg-amber-100 px-1 text-[10px] font-medium text-amber-800">
+                    <span className="rounded-full border border-amber-200 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 whitespace-nowrap">
                       Leave
                     </span>
                   ) : stats && stats.total > 0 ? (
                     <span
-                      className={`rounded px-1 font-mono text-[10px] font-medium tabular-nums ${
+                      title={`${stats.available} available slot(s) · ${stats.booked} booked`}
+                      className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums whitespace-nowrap ${
                         stats.available > 0
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-slate-200 text-slate-700'
+                          ? 'border-emerald-200 bg-emerald-100 text-emerald-900'
+                          : 'border-slate-200 bg-slate-100 text-slate-700'
                       }`}
                     >
-                      {stats.total}s
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          stats.available > 0 ? 'bg-emerald-600' : 'bg-slate-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{stats.total}s</span>
                     </span>
                   ) : (
                     <span className="text-[10px] text-slate-300">·</span>
@@ -461,7 +468,7 @@ export function DoctorSlotCalendar({
         </section>
 
         {/* Right: Shift Window & Slots for Selected Date */}
-        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 lg:col-span-7">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] sm:p-5 lg:col-span-7">
           <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -589,7 +596,7 @@ export function DoctorSlotCalendar({
                       return (
                         <div
                           key={item.key}
-                          className="flex flex-col items-start rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-2.5 text-left opacity-70"
+                          className="flex flex-col items-start rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-2.5 text-left opacity-70"
                         >
                           <span className="font-mono text-xs font-medium text-slate-500 tabular-nums">
                             {item.start_time}–{item.end_time}
@@ -610,7 +617,7 @@ export function DoctorSlotCalendar({
                         key={item.key}
                         type="button"
                         onClick={() => handleSlotTileClick(item)}
-                        className={`flex flex-col items-start rounded-lg border p-2.5 text-left transition-colors ${
+                        className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition-all ${
                           isPicked
                             ? 'border-teal-700 bg-teal-50 ring-2 ring-teal-700/20'
                             : 'border-dashed border-slate-300 bg-white hover:border-teal-600 hover:bg-teal-50/40'
@@ -639,7 +646,7 @@ export function DoctorSlotCalendar({
                     return (
                       <div
                         key={item.key}
-                        className="flex flex-col items-start rounded-lg border border-emerald-200 bg-emerald-50/80 p-2.5 text-left"
+                        className="flex flex-col items-start rounded-xl border border-emerald-200 bg-emerald-50/80 p-2.5 text-left"
                       >
                         <span className="font-mono text-xs font-semibold text-emerald-950 tabular-nums">
                           {item.start_time}–{item.end_time}
@@ -659,7 +666,7 @@ export function DoctorSlotCalendar({
                     return (
                       <div
                         key={item.key}
-                        className="flex flex-col items-start rounded-lg border border-indigo-200 bg-indigo-50/80 p-2.5 text-left"
+                        className="flex flex-col items-start rounded-xl border border-indigo-200 bg-indigo-50/80 p-2.5 text-left"
                       >
                         <span className="font-mono text-xs font-semibold text-indigo-950 tabular-nums">
                           {item.start_time}–{item.end_time}
@@ -676,7 +683,7 @@ export function DoctorSlotCalendar({
                   return (
                     <div
                       key={item.key}
-                      className="flex flex-col items-start rounded-lg border border-slate-200 bg-slate-100 p-2.5 text-left opacity-70"
+                      className="flex flex-col items-start rounded-xl border border-slate-200 bg-slate-100 p-2.5 text-left opacity-70"
                     >
                       <span className="font-mono text-xs font-medium text-slate-600 line-through tabular-nums">
                         {item.start_time}–{item.end_time}
@@ -692,7 +699,7 @@ export function DoctorSlotCalendar({
               {!readOnly && !selectedDateIsPast && (
                 <form
                   onSubmit={handleAddCustomSlot}
-                  className="mt-5 flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3"
+                  className="mt-5 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3"
                 >
                   <div>
                     <label

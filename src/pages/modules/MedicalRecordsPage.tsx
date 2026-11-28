@@ -8,6 +8,7 @@ import { buildCsvString, downloadCsvFile } from '../../utils/csv';
 import { hasModulePermission } from '../../utils/permissions';
 import { formatDisplayDate, formatDisplayDateTime } from '../../utils/rules';
 import { DataTable, type DataColumn } from '../../components/common/DataTable';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/layout/ConfirmDialog';
 
@@ -235,9 +236,12 @@ export function MedicalRecordsPage() {
       key: 'patient',
       header: 'Patient & Doctor',
       render: (row) => (
-        <div>
-          <p className="font-medium text-slate-900">{row.patient_name}</p>
-          <p className="text-xs text-slate-500">{row.doctor_name}</p>
+        <div className="flex items-center gap-2.5">
+          <PersonAvatar name={row.patient_name} size="sm" />
+          <div>
+            <p className="font-medium text-slate-900">{row.patient_name}</p>
+            <p className="text-xs text-slate-500">{row.doctor_name}</p>
+          </div>
         </div>
       ),
     },
@@ -371,6 +375,13 @@ export function MedicalRecordsPage() {
       >
         {inspectRecord && (
           <div className="space-y-4 text-sm">
+            <div className="flex items-center gap-3 rounded-xl border border-teal-200/70 bg-gradient-to-r from-teal-50/70 to-white px-4 py-3">
+              <PersonAvatar name={inspectRecord.patient_name} size="md" />
+              <div>
+                <p className="font-semibold text-slate-900">{inspectRecord.patient_name}</p>
+                <p className="text-xs text-slate-500">Attending: {inspectRecord.doctor_name}</p>
+              </div>
+            </div>
             <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
               <div>
                 <p className="text-xs text-slate-500">Chief Complaint</p>

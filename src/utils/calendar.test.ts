@@ -9,6 +9,7 @@ import {
   formatMinutesToHHMM,
   formatShiftSummary,
   getAppointmentsAwaitingOutcome,
+  isDoctorWithinShiftWindow,
   isSlotEndExpired,
   isSlotFutureOrActive,
   isSlotStartExpired,
@@ -330,5 +331,129 @@ test('mergeDayWorkingSlots matches doctor_id slots when template_id is null and 
   assert.equal(merged[1].status, 'AVAILABLE');
   assert.equal(merged[1].existingSlot?.doctor_id, 7);
 });
+
+test('isDoctorWithinShiftWindow returns true only during active working-day shift windows', () => {
+  const shift: DoctorShiftConfig = {
+    doctor_id: 2,
+    sessions: [
+      { start_time: '09:00', end_time: '12:00' },
+      { start_time: '14:00', end_time: '17:00' },
+    ],
+    slot_duration_mins: 30,
+    working_days: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'],
+    is_registered: true,
+  };
+
+  // Saturday 2026-11-28 10:15 IST (04:45 UTC) -> inside morning session
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: shift,
+      now: new Date('2026-11-28T04:45:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    true,
+  );
+
+  // Saturday 2026-11-28 12:30 IST (07:00 UTC) -> midday break between sessions
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: shift,
+      now: new Date('2026-11-28T07:00:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    false,
+  );
+
+  // Saturday 2026-11-28 17:00 IST (11:30 UTC) -> exact end boundary -> false
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: shift,
+      now: new Date('2026-11-28T11:30:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    false,
+  );
+
+  // Saturday 2026-11-28 22:30 IST (17:00 UTC) -> night off-shift -> false
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: shift,
+      now: new Date('2026-11-28T17:00:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    false,
+  );
+
+  // Sunday 2026-11-29 10:15 IST (04:45 UTC) -> non-working day -> false
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: shift,
+      now: new Date('2026-11-29T04:45:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    false,
+  );
+
+  // Approved leave or inactive status blocks On Duty even inside shift hours
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: shift,
+      isOnLeaveToday: true,
+      now: new Date('2026-11-28T04:45:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    false,
+  );
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: shift,
+      isActive: 'N',
+      now: new Date('2026-11-28T04:45:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    false,
+  );
+});
+
+test('isDoctorWithinShiftWindow supports overnight carryover from previous working day', () => {
+  const nightShift: DoctorShiftConfig = {
+    doctor_id: 5,
+    sessions: [{ start_time: '21:00', end_time: '05:00' }],
+    slot_duration_mins: 30,
+    working_days: ['SATURDAY'],
+    is_registered: true,
+  };
+
+  // Saturday 2026-11-28 22:00 IST (16:30 UTC) -> working day evening
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: nightShift,
+      now: new Date('2026-11-28T16:30:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    true,
+  );
+
+  // Sunday 2026-11-29 03:00 IST (2026-11-28T21:30:00Z) -> Saturday shift carryover -> true
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: nightShift,
+      now: new Date('2026-11-28T21:30:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    true,
+  );
+
+  // Sunday 2026-11-29 05:30 IST (2026-11-29T00:00:00Z) -> past overnight end -> false
+  assert.equal(
+    isDoctorWithinShiftWindow({
+      shiftConfig: nightShift,
+      now: new Date('2026-11-29T00:00:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    }),
+    false,
+  );
+});
+
 
 

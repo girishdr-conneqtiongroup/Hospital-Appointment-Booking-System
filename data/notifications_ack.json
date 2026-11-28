@@ -21,5 +21,14 @@
     "leave-resp-101-REJECTED",
     "leave-resp-81-APPROVED",
     "leave-resp-261-APPROVED"
+  ],
+  "DOCTOR:21": [
+    "leave-resp-241-APPROVED"
+  ],
+  "DOCTOR_ID:2": [
+    "leave-resp-241-APPROVED"
+  ],
+  "DOCTOR_EMAIL:priya@hospital.com": [
+    "leave-resp-241-APPROVED"
   ]
 }

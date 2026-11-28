@@ -9,6 +9,7 @@ import { buildCsvString, downloadCsvFile } from '../../utils/csv';
 import { formatDisplayDate } from '../../utils/rules';
 import { formatPatientRegion } from '../../utils/regions';
 import { DataTable, type DataColumn } from '../../components/common/DataTable';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { Modal } from '../../components/common/Modal';
 import { RegionFields } from '../../components/common/RegionFields';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
@@ -182,11 +183,14 @@ export function PatientsPage({ mode = 'directory', onRegistered }: PatientsPageP
       key: 'name',
       header: 'Patient Name',
       render: (row) => (
-        <div>
-          <p className="font-medium text-slate-900">
-            {row.first_name} {row.last_name}
-          </p>
-          <p className="text-xs text-slate-500">{row.email || 'No email on file'}</p>
+        <div className="flex items-center gap-2.5">
+          <PersonAvatar name={`${row.first_name} ${row.last_name}`} size="sm" />
+          <div>
+            <p className="font-medium text-slate-900">
+              {row.first_name} {row.last_name}
+            </p>
+            <p className="text-xs text-slate-500">{row.email || 'No email on file'}</p>
+          </div>
         </div>
       ),
     },
@@ -369,6 +373,18 @@ export function PatientsPage({ mode = 'directory', onRegistered }: PatientsPageP
       >
         {selectedPatient && (
           <div className="space-y-5">
+            <div className="flex items-center gap-3 rounded-xl border border-teal-200/70 bg-gradient-to-r from-teal-50/80 to-white p-3.5">
+              <PersonAvatar
+                name={`${selectedPatient.first_name} ${selectedPatient.last_name}`}
+                size="md"
+              />
+              <div>
+                <p className="text-sm font-semibold text-slate-900">
+                  {selectedPatient.first_name} {selectedPatient.last_name}
+                </p>
+                <p className="text-xs text-slate-500">{selectedPatient.email || 'No email on file'}</p>
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm sm:grid-cols-5">
               <div>
                 <p className="text-xs text-slate-500">Phone</p>
