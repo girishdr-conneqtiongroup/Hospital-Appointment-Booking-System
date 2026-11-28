@@ -204,6 +204,10 @@
     "anuradha.patient@example.com": {
       "count": 1,
       "locked_until": null
+    },
+    "patient@carepulse.local": {
+      "count": 1,
+      "locked_until": null
     }
   }
 }

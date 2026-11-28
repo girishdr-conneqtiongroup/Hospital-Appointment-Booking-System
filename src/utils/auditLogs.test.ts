@@ -10,6 +10,7 @@ import {
   filterAuditLogs,
   formatAuditActorLabel,
   getAuditCategoryLabel,
+  inferOracleAuditActionName,
 } from './auditLogs';
 
 const SAMPLE_LOGS: RbacAuditLogEntry[] = [
@@ -142,23 +143,41 @@ test('describeCancellationAuditDetails records exact cancelling actor for both u
   assert.match(paidRefund, /refund ₹500\.00 \(100% via Full Refund >24h\) scheduled within 2 hours/);
 });
 
-test('buildOracleAuditPayload maps table names, actor metadata, and length bounds accurately', () => {
+test('inferOracleAuditActionName maps all portal events to CHK_GAL_ACTION values', () => {
+  assert.equal(inferOracleAuditActionName('LOGIN_SUCCESS'), 'LOGIN');
+  assert.equal(inferOracleAuditActionName('LOGOUT'), 'LOGOUT');
+  assert.equal(inferOracleAuditActionName('MEDICAL_RECORD_CREATED'), 'INSERT');
+  assert.equal(inferOracleAuditActionName('PATIENT_REGISTERED'), 'INSERT');
+  assert.equal(inferOracleAuditActionName('LEAVE_REQUEST_SUBMITTED'), 'INSERT');
+  assert.equal(inferOracleAuditActionName('APPOINTMENT_CANCELLED'), 'UPDATE');
+  assert.equal(inferOracleAuditActionName('USER_PERMISSIONS_UPDATED'), 'UPDATE');
+  assert.equal(inferOracleAuditActionName('PRESCRIPTION_DELETED'), 'DELETE');
+  assert.equal(inferOracleAuditActionName('DOCTOR_DEACTIVATED'), 'DELETE');
+});
+
+test('buildOracleAuditPayload maps table names, CHK_GAL_ACTION action names, and actor metadata accurately', () => {
+  const loginPayload = buildOracleAuditPayload(SAMPLE_LOGS[0]);
+  assert.equal(loginPayload.action_name, 'LOGIN');
+  assert.match(loginPayload.action_description, /\[LOGIN_SUCCESS\]/);
+
   const cancelPayload = buildOracleAuditPayload(SAMPLE_LOGS[1]);
   assert.equal(cancelPayload.table_name, 'GIRISH_APPOINTMENTS');
-  assert.equal(cancelPayload.action_name, 'APPOINTMENT_CANCELLED');
+  assert.equal(cancelPayload.action_name, 'UPDATE');
   assert.equal(cancelPayload.record_id, 'APT20261124001');
   assert.equal(cancelPayload.user_id, 4001);
-  assert.match(cancelPayload.action_description, /^\[Meera Kulkarni \(RECEPTIONIST, meera\.kulkarni@hospital\.com\)\]/);
+  assert.match(cancelPayload.action_description, /^\[Meera Kulkarni \(RECEPTIONIST, meera\.kulkarni@hospital\.com\)\] \[APPOINTMENT_CANCELLED\]/);
   assert.match(cancelPayload.action_description, /\[CONFIRMED -> CANCELLED\]$/);
 
   const leavePayload = buildOracleAuditPayload(SAMPLE_LOGS[2]);
   assert.equal(leavePayload.table_name, 'GIRISH_DOCTOR_LEAVES');
+  assert.equal(leavePayload.action_name, 'INSERT');
 
   const shiftPayload = buildOracleAuditPayload({
     ...SAMPLE_LOGS[2],
     action: 'SHIFT_WINDOW_REGISTERED',
   });
   assert.equal(shiftPayload.table_name, 'GIRISH_DOCTOR_SHIFT_WINDOWS');
+  assert.equal(shiftPayload.action_name, 'INSERT');
 
   const payPayload = buildOracleAuditPayload({
     ...SAMPLE_LOGS[1],
@@ -166,6 +185,7 @@ test('buildOracleAuditPayload maps table names, actor metadata, and length bound
     category: 'BILLING',
   });
   assert.equal(payPayload.table_name, 'GIRISH_PAYMENTS');
+  assert.equal(payPayload.action_name, 'UPDATE');
 });
 
 test('extractOracleAuditActor falls back cleanly to embedded actor prefix when username is null', () => {

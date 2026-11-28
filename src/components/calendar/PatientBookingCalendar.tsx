@@ -6,12 +6,15 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  MessageSquare,
+  Star,
   Stethoscope,
   UserCheck,
   Video,
 } from 'lucide-react';
 import type { ConsultationMode, Department, Doctor, Patient, Slot } from '../../types/opd';
 import { apiClient } from '../../services/apiClient';
+import { feedbackApi, type DoctorRating, type MyReview } from '../../services/feedbackApi';
 import { useToast } from '../../context/ToastContext';
 import {
   getHospitalNowParts,
@@ -19,6 +22,8 @@ import {
   isSlotEndExpired,
 } from '../../utils/calendar';
 import { formatCurrencyInr, formatDisplayDate, getIsoDatePart } from '../../utils/rules';
+import { DoctorRatingBadge } from '../feedback/DoctorRatingBadge';
+import { DoctorReviewsModal, DoctorReviewsPanel } from '../feedback/DoctorReviewsPanel';
 import {
   AppointmentPaymentModal,
   type PaymentModalAppointmentDetails,
@@ -87,11 +92,50 @@ export function PatientBookingCalendar({
   const [pendingPayment, setPendingPayment] = useState<PaymentModalAppointmentDetails | null>(null);
   const [paymentBusy, setPaymentBusy] = useState(false);
 
+  const [ratingsByDoctor, setRatingsByDoctor] = useState<Record<number, DoctorRating>>({});
+  const [myReviews, setMyReviews] = useState<MyReview[]>([]);
+  const [reviewModalDoctorId, setReviewModalDoctorId] = useState<number | null>(null);
+
   useEffect(() => {
     if (patients[0] && !selectedPatientId) {
       setSelectedPatientId(String(patients[0].patient_id));
     }
   }, [patients, selectedPatientId]);
+
+  useEffect(() => {
+    let active = true;
+    feedbackApi
+      .doctorRatings()
+      .then((list) => {
+        if (!active) return;
+        const map: Record<number, DoctorRating> = {};
+        for (const r of list) {
+          map[r.doctor_id] = r;
+        }
+        setRatingsByDoctor(map);
+      })
+      .catch(() => {
+        // Non-blocking: booking remains usable even if ratings endpoint is temporarily unavailable
+      });
+
+    if (isPatientRole) {
+      feedbackApi
+        .myReviews()
+        .then((items) => {
+          if (!active) return;
+          setMyReviews(items);
+        })
+        .catch(() => {
+          // Non-blocking
+        });
+    } else {
+      setMyReviews([]);
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [isPatientRole]);
 
   const filteredDoctors = useMemo(() => {
     if (selectedDeptId === 'ALL') return doctors;
@@ -102,6 +146,16 @@ export function PatientBookingCalendar({
     () => new Map(doctors.map((d) => [d.doctor_id, d])),
     [doctors],
   );
+
+  const myReviewsByDoctor = useMemo(() => {
+    const map = new Map<number, MyReview[]>();
+    for (const r of myReviews) {
+      const existing = map.get(r.doctor_id) || [];
+      existing.push(r);
+      map.set(r.doctor_id, existing);
+    }
+    return map;
+  }, [myReviews]);
 
   const matchingAvailableSlots = useMemo(() => {
     const allowedDocIds = new Set(filteredDoctors.map((d) => d.doctor_id));
@@ -281,7 +335,11 @@ export function PatientBookingCalendar({
   return (
     <div className="space-y-4">
       {/* Filter Bar */}
-      <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div
+        className={`grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 ${
+          isPatientRole ? '' : 'lg:grid-cols-4'
+        }`}
+      >
         {!isPatientRole && (
           <>
             <div>
@@ -355,11 +413,19 @@ export function PatientBookingCalendar({
             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
           >
             <option value="ALL">All Available Doctors</option>
-            {filteredDoctors.map((d) => (
-              <option key={d.doctor_id} value={String(d.doctor_id)}>
-                Dr. {d.first_name} {d.last_name} ({formatCurrencyInr(d.consultation_fee)})
-              </option>
-            ))}
+            {filteredDoctors.map((d) => {
+              const r = ratingsByDoctor[d.doctor_id];
+              const ratingLabel =
+                r && r.review_count > 0
+                  ? ` · ★ ${Number(r.avg_rating).toFixed(1)} (${r.review_count})`
+                  : '';
+              return (
+                <option key={d.doctor_id} value={String(d.doctor_id)}>
+                  Dr. {d.first_name} {d.last_name}
+                  {ratingLabel} ({formatCurrencyInr(d.consultation_fee)})
+                </option>
+              );
+            })}
           </select>
         </div>
       </div>
@@ -500,47 +566,86 @@ export function PatientBookingCalendar({
               <div className="mt-4 grid max-h-[340px] grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2">
                 {slotsForSelectedDate.map((slot) => {
                   const doc = slot.doctor_id ? doctorById.get(slot.doctor_id) : undefined;
+                  const rating = slot.doctor_id ? ratingsByDoctor[slot.doctor_id] : undefined;
+                  const ownDocReviews = slot.doctor_id
+                    ? myReviewsByDoctor.get(slot.doctor_id) || []
+                    : [];
                   const isPicked = selectedSlot?.slot_id === slot.slot_id;
                   return (
-                    <button
+                    <div
                       key={slot.slot_id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedSlot(slot);
-                        setBookingError(null);
-                      }}
-                      className={`flex flex-col items-start rounded-xl border p-3 text-left transition-colors ${
+                      className={`flex flex-col justify-between rounded-xl border transition-colors ${
                         isPicked
                           ? 'border-teal-700 bg-teal-50 ring-2 ring-teal-700/20'
-                          : 'border-slate-200 bg-white hover:border-teal-600 hover:bg-slate-50'
+                          : 'border-slate-200 bg-white hover:border-teal-600'
                       }`}
                     >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                          <Clock className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-                          <span>
-                            {slot.start_time} – {slot.end_time}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedSlot(slot);
+                          setBookingError(null);
+                        }}
+                        className="flex w-full flex-col items-start rounded-t-xl p-3 pb-2 text-left transition-colors hover:bg-slate-50/60"
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                            <Clock className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                            <span>
+                              {slot.start_time} – {slot.end_time}
+                            </span>
                           </span>
-                        </span>
-                        {doc && (
-                          <span className="font-mono text-xs font-semibold text-teal-800 tabular-nums">
-                            {formatCurrencyInr(doc.consultation_fee)}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1.5 text-sm font-medium text-slate-900">
-                        {slot.doctor_name || (slot.doctor_id ? `Doctor #${slot.doctor_id}` : 'Assigned Doctor')}
-                      </p>
-                      <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
-                        <span>{slot.department_name || 'Outpatient'}</span>
-                        {doc?.tele_consult_flag === 'Y' && (
-                          <span className="inline-flex items-center gap-1 text-teal-700">
-                            <Video className="h-3 w-3" aria-hidden="true" />
-                            <span>Tele-consult</span>
-                          </span>
-                        )}
-                      </div>
-                    </button>
+                          {doc && (
+                            <span className="font-mono text-xs font-semibold text-teal-800 tabular-nums">
+                              {formatCurrencyInr(doc.consultation_fee)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1.5 text-sm font-medium text-slate-900">
+                          {slot.doctor_name ||
+                            (slot.doctor_id ? `Doctor #${slot.doctor_id}` : 'Assigned Doctor')}
+                        </p>
+                        <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
+                          <span>{slot.department_name || 'Outpatient'}</span>
+                          {doc?.tele_consult_flag === 'Y' && (
+                            <span className="inline-flex items-center gap-1 text-teal-700">
+                              <Video className="h-3 w-3" aria-hidden="true" />
+                              <span>Tele-consult</span>
+                            </span>
+                          )}
+                        </div>
+                      </button>
+
+                      {slot.doctor_id != null && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-slate-100 bg-slate-50/70 px-3 py-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <DoctorRatingBadge rating={rating} />
+                            {ownDocReviews.length > 0 && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-teal-50 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
+                                <Star
+                                  className="h-3 w-3 fill-amber-400 text-amber-400"
+                                  aria-hidden="true"
+                                />
+                                <span>You: {ownDocReviews[0].rating}/5</span>
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReviewModalDoctorId(slot.doctor_id!)}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-teal-700 hover:bg-teal-50 hover:text-teal-900"
+                          >
+                            <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                            <span>
+                              Reviews
+                              {(rating?.review_count || ownDocReviews.length) > 0
+                                ? ` (${Math.max(rating?.review_count || 0, ownDocReviews.length)})`
+                                : ''}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -684,6 +789,130 @@ export function PatientBookingCalendar({
           </div>
         </section>
       </div>
+
+      {/* Doctor Patient Reviews (Focused Doctor or Directory Overview) */}
+      {(() => {
+        const focusedDoctorId =
+          selectedSlot?.doctor_id ??
+          (selectedDoctorId !== 'ALL' ? Number(selectedDoctorId) : null);
+
+        if (focusedDoctorId) {
+          const focusedDoc = doctorById.get(focusedDoctorId);
+          const focusedName =
+            focusedDoc
+              ? `Dr. ${focusedDoc.first_name} ${focusedDoc.last_name}`
+              : selectedSlot?.doctor_name || `Doctor #${focusedDoctorId}`;
+          return (
+            <DoctorReviewsPanel
+              doctorId={focusedDoctorId}
+              doctorName={focusedName}
+              specialization={focusedDoc?.specialization}
+              ratingSummary={ratingsByDoctor[focusedDoctorId]}
+              myReviews={myReviews}
+            />
+          );
+        }
+
+        const reviewOverviewDoctors = filteredDoctors.filter((d) => {
+          const r = ratingsByDoctor[d.doctor_id];
+          const own = myReviewsByDoctor.get(d.doctor_id) || [];
+          return (r && r.review_count > 0) || own.length > 0;
+        });
+
+        if (reviewOverviewDoctors.length === 0) return null;
+
+        return (
+          <section
+            aria-label="Doctor ratings and patient reviews"
+            className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5"
+          >
+            <div className="flex flex-col gap-1 border-b border-slate-200 pb-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                  <MessageSquare className="h-4 w-4 text-teal-700" aria-hidden="true" />
+                  <span>Doctor Ratings & Patient Reviews</span>
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Read feedback from other patients and your own past ratings before choosing a slot.
+                </p>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {reviewOverviewDoctors.map((doc) => {
+                const rating = ratingsByDoctor[doc.doctor_id];
+                const ownDocReviews = myReviewsByDoctor.get(doc.doctor_id) || [];
+                return (
+                  <div
+                    key={doc.doctor_id}
+                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">
+                        Dr. {doc.first_name} {doc.last_name}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {doc.specialization || 'Consultant'}
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <DoctorRatingBadge rating={rating} />
+                        {ownDocReviews.length > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded bg-teal-50 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
+                            <Star
+                              className="h-3 w-3 fill-amber-400 text-amber-400"
+                              aria-hidden="true"
+                            />
+                            <span>Your rating: {ownDocReviews[0].rating}/5</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-200/70 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDoctorId(String(doc.doctor_id))}
+                        className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        Filter slots
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReviewModalDoctorId(doc.doctor_id)}
+                        className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-white px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50"
+                      >
+                        <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                        <span>Read reviews</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
+
+      {(() => {
+        const modalDoc =
+          reviewModalDoctorId != null ? doctorById.get(reviewModalDoctorId) : undefined;
+        const modalDocName = modalDoc
+          ? `Dr. ${modalDoc.first_name} ${modalDoc.last_name}`
+          : reviewModalDoctorId != null
+            ? `Doctor #${reviewModalDoctorId}`
+            : '';
+        return (
+          <DoctorReviewsModal
+            open={reviewModalDoctorId != null}
+            doctorId={reviewModalDoctorId}
+            doctorName={modalDocName}
+            specialization={modalDoc?.specialization}
+            ratingSummary={
+              reviewModalDoctorId != null ? ratingsByDoctor[reviewModalDoctorId] : undefined
+            }
+            myReviews={myReviews}
+            onClose={() => setReviewModalDoctorId(null)}
+          />
+        );
+      })()}
 
       <AppointmentPaymentModal
         open={Boolean(pendingPayment)}

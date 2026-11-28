@@ -128,12 +128,45 @@ export function describeCancellationAuditDetails(params: {
   return `${whoCancelled}: ${params.appointmentRef}${patientPart}${docPart}${whenPart} [was ${params.previousStatus}]. Unpaid booking cancelled and slot released.`;
 }
 
+export type OracleAuditActionName = 'INSERT' | 'UPDATE' | 'DELETE' | 'LOGIN' | 'LOGOUT';
+
 export interface OracleAuditLogPayload {
   user_id: number | null;
-  action_name: string;
+  action_name: OracleAuditActionName;
   table_name: string;
   record_id: string | null;
   action_description: string;
+}
+
+export function inferOracleAuditActionName(action?: string | null): OracleAuditActionName {
+  const upper = String(action || '').trim().toUpperCase();
+  if (!upper) return 'UPDATE';
+  if (upper === 'LOGOUT' || upper.startsWith('LOGOUT_')) return 'LOGOUT';
+  if (upper === 'LOGIN' || upper.startsWith('LOGIN_')) return 'LOGIN';
+  if (
+    upper === 'DELETE' ||
+    upper.endsWith('_DELETE') ||
+    upper.endsWith('_DELETED') ||
+    upper.endsWith('_REMOVED') ||
+    upper.endsWith('_DEACTIVATED')
+  ) {
+    return 'DELETE';
+  }
+  if (
+    upper === 'INSERT' ||
+    upper.endsWith('_INSERT') ||
+    upper.endsWith('_CREATED') ||
+    upper.endsWith('_REGISTERED') ||
+    upper.endsWith('_BOOKED') ||
+    upper.endsWith('_ISSUED') ||
+    upper.endsWith('_SUBMITTED') ||
+    upper.endsWith('_RECORDED') ||
+    upper.endsWith('_INITIALIZED') ||
+    upper.endsWith('_GENERATED')
+  ) {
+    return 'INSERT';
+  }
+  return 'UPDATE';
 }
 
 export function inferOracleAuditTableName(entry: Pick<RbacAuditLogEntry, 'action' | 'category'>): string {
@@ -180,7 +213,8 @@ export function buildOracleAuditPayload(entry: RbacAuditLogEntry): OracleAuditLo
     typeof entry.actor_user_id === 'number' && entry.actor_user_id > 0
       ? entry.actor_user_id
       : null;
-  const actionName = String(entry.action || 'SYSTEM_EVENT').trim().toUpperCase().slice(0, 100);
+  const rawAction = String(entry.action || 'SYSTEM_EVENT').trim().toUpperCase().slice(0, 100);
+  const actionName = inferOracleAuditActionName(rawAction);
   const tableName = inferOracleAuditTableName(entry).slice(0, 100);
 
   const rawRecordId =
@@ -191,11 +225,12 @@ export function buildOracleAuditPayload(entry: RbacAuditLogEntry): OracleAuditLo
 
   const actorEmailPart = entry.actor_email ? `, ${entry.actor_email}` : '';
   const actorPrefix = `[${entry.actor_name} (${entry.actor_role}${actorEmailPart})]`;
+  const eventPrefix = rawAction && rawAction !== actionName ? ` [${rawAction}]` : '';
   const diffPart =
     entry.previous_value || entry.new_value
       ? ` [${entry.previous_value ? `${entry.previous_value} -> ` : ''}${entry.new_value || ''}]`
       : '';
-  const fullDesc = `${actorPrefix} ${entry.details}${diffPart}`.replace(/\s+/g, ' ').trim();
+  const fullDesc = `${actorPrefix}${eventPrefix} ${entry.details}${diffPart}`.replace(/\s+/g, ' ').trim();
 
   return {
     user_id: userId,
