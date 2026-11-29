@@ -15,7 +15,8 @@ import type { Appointment, AuthUser, DashboardSummaryResponse, RouteKey } from '
 import { apiClient } from '../../services/apiClient';
 import { useToast } from '../../context/ToastContext';
 import { canAccessRoute, hasModulePermission } from '../../utils/permissions';
-import { formatCurrencyInr, formatDisplayDate } from '../../utils/rules';
+import { formatDisplayDate } from '../../utils/rules';
+import { formatGlobalCurrency } from '../../utils/globalBranch';
 import {
   doesDoctorNeedDailySlotsPrompt,
   formatShiftSummary,
@@ -152,10 +153,18 @@ export function DoctorDashboard({
                   <span>
                     {user.department_name || 'Clinical Department'} OPD
                     {doctor_profile
-                      ? ` • Consultation ${formatCurrencyInr(doctor_profile.consultation_fee)}`
+                      ? ` • Consultation ${formatGlobalCurrency(
+                          doctor_profile.consultation_fee,
+                          user.currency_code || 'INR',
+                        )}`
                       : ''}
                   </span>
                 </span>
+                {user.branch_name && (
+                  <span className="inline-flex items-center rounded border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
+                    {user.branch_name}
+                  </span>
+                )}
                 {doctor_profile?.specialization && (
                   <span className="text-xs font-medium text-slate-600">
                     {doctor_profile.specialization}

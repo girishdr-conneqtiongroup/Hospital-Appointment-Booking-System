@@ -6,6 +6,7 @@ import type {
   AccountStatus,
   AuthUser,
   Doctor,
+  GlobalBranchDoctor,
   ManagedUserRecord,
   Patient,
   RbacAuditLogEntry,
@@ -15,6 +16,10 @@ import type {
   UserAccount,
   UserPermissionOverride,
 } from '../src/types/opd.ts';
+import {
+  normalizeComparableDoctorName,
+  resolveDoctorPortalEmail,
+} from './accountSync.ts';
 import {
   ALL_CANONICAL_PERMISSIONS,
   DEFAULT_ROLE_PERMISSION_MATRIX,
@@ -47,7 +52,12 @@ export interface StoredManagedUser {
   role: Exclude<RoleName, 'SUPER_ADMIN'>;
   password_hash: string;
   doctor_id?: number | null;
+  global_doctor_id?: number | null;
   patient_id?: number | null;
+  branch_id?: number | null;
+  branch_name?: string | null;
+  currency_code?: string | null;
+  portal_scope?: 'HQ' | 'GLOBAL_BRANCH';
   created_on: string;
 }
 
@@ -369,13 +379,20 @@ export function clearFailedLoginAttempts(email: string): void {
   }
 }
 
-export function isDisallowedLegacyFakeAdmin(email?: string | null, fullName?: string | null): boolean {
+export function isDisallowedLegacyFakeAdmin(
+  email?: string | null,
+  fullName?: string | null,
+  role?: RoleName | null,
+): boolean {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanName = String(fullName || '').trim().toLowerCase();
-  return (
-    ['admin', 'admin@hospital.com', 'admin@carepulse.local'].includes(cleanEmail) ||
-    cleanName.includes('kavita rao')
-  );
+  if (['admin', 'admin@hospital.com', 'admin@carepulse.local'].includes(cleanEmail)) {
+    return true;
+  }
+  if ((!role || role === 'ADMIN') && cleanName.includes('kavita rao')) {
+    return true;
+  }
+  return false;
 }
 
 export function hydrateAuthUserFromStore(baseUser: AuthUser): {
@@ -438,9 +455,15 @@ export function buildUnifiedUsersDirectory(
   ordsUsers: UserAccount[],
   bridgeAccounts: BridgeUserDescriptor[],
   doctors: Doctor[] = [],
+  globalDoctors: GlobalBranchDoctor[] = [],
+  patients: Patient[] = [],
 ): ManagedUserRecord[] {
   const store = readRbacStore();
-  const byEmail = new Map<string, ManagedUserRecord>();
+  const byKey = new Map<string, ManagedUserRecord>();
+  const takenEmails = new Set<string>();
+  const linkedHqDoctorIds = new Set<number>();
+  const linkedGlobalDoctorIds = new Set<number>();
+  const linkedPatientIds = new Set<number>();
 
   const toRecord = (input: {
     user_id: number;
@@ -451,7 +474,13 @@ export function buildUnifiedUsersDirectory(
     defaultRole: RoleName;
     defaultActive?: boolean;
     doctor_id?: number | null;
+    global_doctor_id?: number | null;
     patient_id?: number | null;
+    branch_id?: number | null;
+    branch_name?: string | null;
+    currency_code?: string | null;
+    portal_scope?: 'HQ' | 'GLOBAL_BRANCH';
+    needs_email?: boolean;
     created_on?: string;
     source: 'system' | 'ords' | 'managed';
   }): ManagedUserRecord => {
@@ -486,7 +515,13 @@ export function buildUnifiedUsersDirectory(
       role,
       status,
       doctor_id: input.doctor_id ?? null,
+      global_doctor_id: input.global_doctor_id ?? null,
       patient_id: input.patient_id ?? null,
+      branch_id: input.branch_id ?? null,
+      branch_name: input.branch_name ?? null,
+      currency_code: input.currency_code ?? null,
+      portal_scope: input.portal_scope,
+      needs_email: Boolean(input.needs_email),
       grants: override.grants,
       revokes: override.revokes,
       role_permissions: rolePerms,
@@ -497,9 +532,26 @@ export function buildUnifiedUsersDirectory(
     };
   };
 
+  const addRecord = (rec: ManagedUserRecord, mapKey?: string) => {
+    const k = mapKey || rec.user_key;
+    byKey.set(k, rec);
+    if (rec.email) takenEmails.add(rec.email.toLowerCase());
+    if (rec.role === 'DOCTOR') {
+      if (rec.global_doctor_id) {
+        linkedGlobalDoctorIds.add(rec.global_doctor_id);
+      } else if (rec.doctor_id && rec.portal_scope === 'GLOBAL_BRANCH') {
+        linkedGlobalDoctorIds.add(rec.doctor_id);
+      } else if (rec.doctor_id) {
+        linkedHqDoctorIds.add(rec.doctor_id);
+      }
+    }
+    if (rec.patient_id) {
+      linkedPatientIds.add(rec.patient_id);
+    }
+  };
+
   // 1. Always insert immutable Super Admin first
-  byEmail.set(
-    SUPER_ADMIN_EMAIL.toLowerCase(),
+  addRecord(
     toRecord({
       user_id: SUPER_ADMIN_USER_ID,
       username: SUPER_ADMIN_USERNAME,
@@ -515,9 +567,9 @@ export function buildUnifiedUsersDirectory(
   // 2. Managed staff accounts created in local RBAC store
   for (const m of store.managed_users) {
     const cleanEmail = m.email.trim().toLowerCase();
-    if (!cleanEmail || isDisallowedLegacyFakeAdmin(cleanEmail, m.full_name)) continue;
-    byEmail.set(
-      cleanEmail,
+    if (!cleanEmail || isDisallowedLegacyFakeAdmin(cleanEmail, m.full_name, m.role)) continue;
+    const isGlobal = Boolean(m.global_doctor_id) || m.portal_scope === 'GLOBAL_BRANCH';
+    addRecord(
       toRecord({
         user_id: m.user_id,
         username: m.username,
@@ -527,39 +579,75 @@ export function buildUnifiedUsersDirectory(
         defaultRole: m.role,
         defaultActive: true,
         doctor_id: m.doctor_id,
+        global_doctor_id: m.global_doctor_id ?? null,
         patient_id: m.patient_id,
+        branch_id: m.branch_id ?? null,
+        branch_name: m.branch_name ?? null,
+        currency_code: m.currency_code ?? null,
+        portal_scope: isGlobal ? 'GLOBAL_BRANCH' : m.role === 'DOCTOR' ? 'HQ' : undefined,
         created_on: m.created_on,
         source: 'managed',
       }),
+      cleanEmail,
     );
   }
 
   // 3. Oracle ORDS GIRISH_USERS accounts
   for (const u of ordsUsers) {
     const cleanEmail = (u.email || '').trim().toLowerCase();
-    if (!cleanEmail || isDisallowedLegacyFakeAdmin(cleanEmail, u.full_name)) continue;
     const rawRole = String(u.role_name || 'PATIENT').toUpperCase();
     const mappedRole: RoleName =
       rawRole === 'ADMIN' || rawRole === 'DOCTOR' || rawRole === 'RECEPTIONIST' || rawRole === 'PATIENT'
         ? rawRole
         : 'PATIENT';
+    if (!cleanEmail || isDisallowedLegacyFakeAdmin(cleanEmail, u.full_name, mappedRole)) continue;
     // Skip duplicate reception@hospital.com alias if real receptionists exist
     if (cleanEmail === 'reception@hospital.com') continue;
 
-    // Resolve doctor_id by name if ORDS user didn't include doctor_id
     let docId = u.doctor_id ?? null;
-    if (!docId && mappedRole === 'DOCTOR') {
-      const targetName = (u.full_name || '').replace(/^dr\.?\s*/i, '').trim().toLowerCase();
-      const docMatch = doctors.find(
-        (d) => `${d.first_name} ${d.last_name}`.trim().toLowerCase() === targetName,
-      );
-      if (docMatch) docId = docMatch.doctor_id;
+    let globalDocId: number | null = null;
+    let branchId: number | null = null;
+    let branchName: string | null = null;
+    let currencyCode: string | null = null;
+    let portalScope: 'HQ' | 'GLOBAL_BRANCH' | undefined;
+
+    if (mappedRole === 'DOCTOR') {
+      if (docId) {
+        portalScope = 'HQ';
+      } else {
+        const targetName = normalizeComparableDoctorName(u.full_name || '');
+        const docMatch = doctors.find(
+          (d) => normalizeComparableDoctorName(`${d.first_name} ${d.last_name}`) === targetName,
+        );
+        if (docMatch) {
+          docId = docMatch.doctor_id;
+          portalScope = 'HQ';
+        } else {
+          const gdocMatch = globalDoctors.find(
+            (gd) =>
+              normalizeComparableDoctorName(`${gd.first_name} ${gd.last_name}`) === targetName &&
+              !linkedGlobalDoctorIds.has(gd.global_doctor_id),
+          );
+          if (gdocMatch) {
+            docId = gdocMatch.global_doctor_id;
+            globalDocId = gdocMatch.global_doctor_id;
+            branchId = gdocMatch.branch_id;
+            branchName = gdocMatch.branch_name || null;
+            currencyCode = gdocMatch.currency_code || null;
+            portalScope = 'GLOBAL_BRANCH';
+          }
+        }
+      }
     }
 
-    const existing = byEmail.get(cleanEmail);
-    if (!existing) {
-      byEmail.set(
-        cleanEmail,
+    let patId = u.patient_id ?? null;
+    if (!patId && mappedRole === 'PATIENT') {
+      const patMatch = patients.find((p) => (p.email || '').trim().toLowerCase() === cleanEmail);
+      if (patMatch) patId = patMatch.patient_id;
+    }
+
+    if (!byKey.has(cleanEmail)) {
+      addRecord(
         toRecord({
           user_id: u.user_id,
           username: u.username || cleanEmail,
@@ -569,10 +657,16 @@ export function buildUnifiedUsersDirectory(
           defaultRole: mappedRole,
           defaultActive: u.is_active !== 'N',
           doctor_id: docId,
-          patient_id: u.patient_id,
+          global_doctor_id: globalDocId,
+          patient_id: patId,
+          branch_id: branchId,
+          branch_name: branchName,
+          currency_code: currencyCode,
+          portal_scope: portalScope,
           created_on: u.created_on,
           source: 'ords',
         }),
+        cleanEmail,
       );
     }
   }
@@ -581,9 +675,8 @@ export function buildUnifiedUsersDirectory(
   for (const b of bridgeAccounts) {
     const cleanEmail = b.email.trim().toLowerCase();
     if (!cleanEmail || cleanEmail === 'reception@carepulse.local') continue;
-    if (!byEmail.has(cleanEmail)) {
-      byEmail.set(
-        cleanEmail,
+    if (!byKey.has(cleanEmail)) {
+      addRecord(
         toRecord({
           user_id: b.user_id,
           username: b.username,
@@ -593,14 +686,116 @@ export function buildUnifiedUsersDirectory(
           defaultActive: true,
           doctor_id: b.doctor_id,
           patient_id: b.patient_id,
+          portal_scope: b.role === 'DOCTOR' ? 'HQ' : undefined,
           created_on: '2025-11-01T09:00:00.000Z',
           source: 'system',
         }),
+        cleanEmail,
       );
     }
   }
 
-  return Array.from(byEmail.values()).sort((a, b) => {
+  // 5. All registered HQ GIRISH_DOCTORS not yet linked in GIRISH_USERS
+  for (const d of doctors) {
+    if (d.is_active === 'N' || linkedHqDoctorIds.has(d.doctor_id)) continue;
+    const candidateEmail = resolveDoctorPortalEmail({
+      doctorId: d.doctor_id,
+      firstName: d.first_name,
+      lastName: d.last_name,
+      takenEmails,
+      isGlobalBranch: false,
+    });
+    if (byKey.has(candidateEmail)) continue;
+    addRecord(
+      toRecord({
+        user_id: 3000 + d.doctor_id,
+        username: `${candidateEmail.split('@')[0]}.${d.doctor_id}`,
+        email: candidateEmail,
+        full_name: `Dr. ${d.first_name} ${d.last_name}`,
+        defaultRole: 'DOCTOR',
+        defaultActive: true,
+        doctor_id: d.doctor_id,
+        portal_scope: 'HQ',
+        source: 'ords',
+      }),
+      candidateEmail,
+    );
+  }
+
+  // 6. All registered Global Branch GBR_GLOBAL_DOCTORS not yet linked
+  for (const gd of globalDoctors) {
+    if (gd.is_active === 'N' || linkedGlobalDoctorIds.has(gd.global_doctor_id)) continue;
+    const candidateEmail = resolveDoctorPortalEmail({
+      doctorId: gd.global_doctor_id,
+      firstName: gd.first_name,
+      lastName: gd.last_name,
+      takenEmails,
+      isGlobalBranch: true,
+    });
+    if (byKey.has(candidateEmail)) continue;
+    addRecord(
+      toRecord({
+        user_id: 100000 + gd.global_doctor_id,
+        username: `${candidateEmail.split('@')[0]}.${gd.global_doctor_id}`,
+        email: candidateEmail,
+        full_name: `Dr. ${gd.first_name} ${gd.last_name}`,
+        defaultRole: 'DOCTOR',
+        defaultActive: true,
+        doctor_id: gd.global_doctor_id,
+        global_doctor_id: gd.global_doctor_id,
+        branch_id: gd.branch_id,
+        branch_name: gd.branch_name || null,
+        currency_code: gd.currency_code || null,
+        portal_scope: 'GLOBAL_BRANCH',
+        source: 'ords',
+      }),
+      candidateEmail,
+    );
+  }
+
+  // 7. All registered GIRISH_PATIENTS not yet linked in GIRISH_USERS
+  for (const p of patients) {
+    if (linkedPatientIds.has(p.patient_id)) continue;
+    const cleanEmail = (p.email || '').trim().toLowerCase();
+    if (cleanEmail && !byKey.has(cleanEmail)) {
+      addRecord(
+        toRecord({
+          user_id: 2000 + p.patient_id,
+          username: cleanEmail,
+          email: cleanEmail,
+          full_name: `${p.first_name} ${p.last_name}`,
+          phone_number: p.phone_number,
+          defaultRole: 'PATIENT',
+          defaultActive: true,
+          patient_id: p.patient_id,
+          needs_email: false,
+          source: 'ords',
+        }),
+        cleanEmail,
+      );
+    } else if (!cleanEmail) {
+      const missingKey = `uid:${2000 + p.patient_id}`;
+      if (!byKey.has(missingKey)) {
+        addRecord(
+          toRecord({
+            user_id: 2000 + p.patient_id,
+            username: `patient.${p.patient_id}`,
+            email: '',
+            full_name: `${p.first_name} ${p.last_name}`,
+            phone_number: p.phone_number,
+            defaultRole: 'PATIENT',
+            defaultActive: true,
+            patient_id: p.patient_id,
+            needs_email: true,
+            source: 'ords',
+          }),
+          missingKey,
+        );
+      }
+    }
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => {
     const rank = (r: RoleName) =>
       r === 'SUPER_ADMIN' ? 0 : r === 'ADMIN' ? 1 : r === 'DOCTOR' ? 2 : r === 'RECEPTIONIST' ? 3 : 4;
     const diff = rank(a.role) - rank(b.role);

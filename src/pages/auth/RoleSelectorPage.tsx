@@ -1,15 +1,26 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Building2,
   ClipboardCheck,
   Crown,
+  Globe2,
   ShieldCheck,
   Stethoscope,
   UserRound,
 } from 'lucide-react';
-import type { RoleName } from '../../types/opd';
+import type {
+  GlobalBranch,
+  GlobalBranchDepartment,
+  GlobalBranchDoctor,
+  GlobalCity,
+  GlobalCountry,
+  RoleName,
+} from '../../types/opd';
 import { ROLE_PORTAL_CARDS } from '../../utils/permissions';
 import { apiClient } from '../../services/apiClient';
+import { globalApi } from '../../services/globalApi';
+import { GLOBAL_HERO_IMAGE, getCountryVisual } from '../../utils/globalBranchMedia';
 import heroMedicalTeamImg from '../../assets/images/hero_medical_team_1795880354682.jpg';
 import roleAdminOpsImg from '../../assets/images/role_admin_ops_1795880354871.jpg';
 import roleDoctorCareImg from '../../assets/images/role_doctor_care_1795880355932.jpg';
@@ -99,12 +110,33 @@ function MedicalCrossMark() {
 export function RoleSelectorPage({ onSelectRole }: RoleSelectorPageProps) {
   const [allowPatientReg, setAllowPatientReg] = useState(true);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [globalHeroFailed, setGlobalHeroFailed] = useState(false);
   const [failedRoleImages, setFailedRoleImages] = useState<Partial<Record<StandardRole, boolean>>>({});
+  const [failedCountryImages, setFailedCountryImages] = useState<Record<string, boolean>>({});
+  const [globalOverview, setGlobalOverview] = useState<{
+    countries: GlobalCountry[];
+    cities: GlobalCity[];
+    branches: GlobalBranch[];
+    global_departments: GlobalBranchDepartment[];
+    global_doctors: GlobalBranchDoctor[];
+  } | null>(null);
 
   useEffect(() => {
     apiClient
       .getSecurityPolicy()
       .then((res) => setAllowPatientReg(res.allow_patient_registration))
+      .catch(() => null);
+    globalApi
+      .getPublicOverview()
+      .then((res) =>
+        setGlobalOverview({
+          countries: res.countries || [],
+          cities: res.cities || [],
+          branches: res.branches || [],
+          global_departments: res.global_departments || [],
+          global_doctors: res.global_doctors || [],
+        }),
+      )
       .catch(() => null);
   }, []);
 
@@ -279,6 +311,151 @@ export function RoleSelectorPage({ onSelectRole }: RoleSelectorPageProps) {
             })}
           </div>
         </section>
+
+        {/* Global CarePulse Multi-Country Hospital Network Showcase */}
+        {globalOverview && globalOverview.countries.length > 0 && (
+          <section
+            aria-label="CarePulse Global Hospital Network"
+            className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_6px_24px_-8px_rgba(15,23,42,0.08)]"
+          >
+            <div className="relative overflow-hidden border-b border-slate-200 bg-teal-950 px-6 py-6 text-white sm:px-8">
+              {!globalHeroFailed ? (
+                <img
+                  src={GLOBAL_HERO_IMAGE}
+                  alt="CarePulse International multi-country hospital campus network"
+                  referrerPolicy="no-referrer"
+                  onError={() => setGlobalHeroFailed(true)}
+                  className="absolute inset-0 h-full w-full object-cover object-center opacity-35"
+                />
+              ) : null}
+              <div
+                className="absolute inset-0 bg-gradient-to-r from-teal-950/95 via-teal-900/85 to-slate-900/75"
+                aria-hidden="true"
+              />
+              <div className="relative z-10 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                <div className="max-w-2xl">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-teal-200">
+                    <Globe2 className="h-4 w-4 text-teal-300" aria-hidden="true" />
+                    <span>CarePulse International Network</span>
+                  </div>
+                  <h2 className="mt-1.5 text-xl font-bold tracking-tight text-white sm:text-2xl">
+                    Connected outpatient care across {globalOverview.countries.length} countries and{' '}
+                    {globalOverview.branches.length} hospital branches
+                  </h2>
+                  <p className="mt-1.5 text-sm text-teal-50/90">
+                    Book face-to-face or telehealth consultations in your preferred city and local
+                    currency, with cross-border specialist referrals built in.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-5 shrink-0">
+                  <div className="flex items-center gap-5 text-xs text-teal-100 tabular-nums">
+                    <div>
+                      <p className="font-mono text-2xl font-bold text-white">
+                        {globalOverview.countries.length}
+                      </p>
+                      <p>Countries</p>
+                    </div>
+                    <div className="h-8 w-px bg-white/15" aria-hidden="true" />
+                    <div>
+                      <p className="font-mono text-2xl font-bold text-white">
+                        {globalOverview.cities.length}
+                      </p>
+                      <p>Cities</p>
+                    </div>
+                    <div className="h-8 w-px bg-white/15" aria-hidden="true" />
+                    <div>
+                      <p className="font-mono text-2xl font-bold text-white">
+                        {globalOverview.branches.length}
+                      </p>
+                      <p>Branches</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSelectRole('PATIENT')}
+                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-white px-4 py-2 text-sm font-semibold text-teal-900 shadow-xs transition-colors hover:bg-teal-50"
+                  >
+                    <span>Explore &amp; Book</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-5">
+              {globalOverview.countries.slice(0, 5).map((country) => {
+                const visual = getCountryVisual(country.country_code);
+                const countryBranches = globalOverview.branches.filter(
+                  (b) => b.country_id === country.country_id && b.is_active === 'Y',
+                );
+                const countryCities = globalOverview.cities.filter(
+                  (c) => c.country_id === country.country_id,
+                );
+                const branchIds = new Set(countryBranches.map((b) => b.branch_id));
+                const docCount = globalOverview.global_doctors.filter((d) =>
+                  branchIds.has(d.branch_id),
+                ).length;
+                const imgFailed = Boolean(failedCountryImages[country.country_code]);
+
+                return (
+                  <button
+                    key={country.country_id}
+                    type="button"
+                    onClick={() => onSelectRole('PATIENT')}
+                    className="group flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50/40 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-teal-400 hover:bg-white hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-700/30"
+                  >
+                    <div className="relative h-28 w-full overflow-hidden bg-slate-100">
+                      {!imgFailed ? (
+                        <img
+                          src={visual.src}
+                          alt={visual.alt}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedCountryImages((prev) => ({
+                              ...prev,
+                              [country.country_code]: true,
+                            }))
+                          }
+                          className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.04]"
+                        />
+                      ) : (
+                        <div
+                          className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${visual.gradient} text-white`}
+                          aria-hidden="true"
+                        >
+                          <Building2 className="h-7 w-7 opacity-80" />
+                        </div>
+                      )}
+                      <div
+                        className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-slate-950/75 to-transparent"
+                        aria-hidden="true"
+                      />
+                      <span className="absolute bottom-2 left-2.5 font-mono text-[11px] font-semibold tracking-wider text-white">
+                        {country.country_code} · {country.currency_code}
+                      </span>
+                    </div>
+                    <div className="flex flex-1 flex-col justify-between p-3.5">
+                      <div>
+                        <h3 className="text-sm font-semibold text-slate-900 group-hover:text-teal-800">
+                          {country.country_name}
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                          {countryBranches.length}{' '}
+                          {countryBranches.length === 1 ? 'branch' : 'branches'} ·{' '}
+                          {countryCities.length} {countryCities.length === 1 ? 'city' : 'cities'}
+                        </p>
+                      </div>
+                      <p className="mt-2.5 text-[11px] font-medium text-teal-700 tabular-nums">
+                        {docCount > 0 ? `${docCount} branch specialists` : 'CarePulse OPD center'}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Compact Subtle System Governance Login Footer Bar */}

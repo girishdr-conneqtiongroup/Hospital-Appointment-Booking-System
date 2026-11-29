@@ -69,6 +69,18 @@ const SUPER_ADMIN_NAV: NavItem[] = [
     requiredPermission: 'SYSTEM_SETTINGS:VIEW',
   },
   {
+    key: 'global-management',
+    label: 'Global Branches & Geo',
+    section: 'governance',
+    requiredPermission: 'SYSTEM_SETTINGS:VIEW',
+  },
+  {
+    key: 'global-network',
+    label: 'Global Network',
+    section: 'overview',
+    requiredPermission: 'DASHBOARD:VIEW',
+  },
+  {
     key: 'analytics',
     label: 'Analytics & Insights',
     section: 'overview',
@@ -110,6 +122,12 @@ function buildDynamicNavCatalog(role: Exclude<RoleName, 'SUPER_ADMIN'>): NavItem
 
   const items: NavItem[] = [
     { key: 'dashboard', label: 'Dashboard', section: 'overview', requiredPermission: 'DASHBOARD:VIEW' },
+    {
+      key: 'global-network',
+      label: isPatient ? 'Global Hospitals' : 'Global Network',
+      section: isPatient ? 'clinical' : 'overview',
+      requiredPermission: 'DASHBOARD:VIEW',
+    },
     {
       key: 'analytics',
       label: 'Analytics & Insights',

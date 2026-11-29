@@ -120,6 +120,16 @@ const MODULE_META: Record<
     summary: 'Inspect all patient feedback across doctors and moderate public visibility.',
     oracleObjects: 'GIRISH_FB_REVIEWS · GET /feedback/reviews · POST /feedback/reviews/:id/visibility',
   },
+  'global-network': {
+    title: 'Global Hospital Network',
+    summary: 'Explore international hospital branches, branch-specific specialists, local fees, and cross-branch referrals.',
+    oracleObjects: 'GBR_COUNTRIES · GBR_STATES · GBR_CITIES · GBR_HOSPITAL_BRANCHES · girish_global_api',
+  },
+  'global-management': {
+    title: 'Global Branch & Geo Governance',
+    summary: 'Provision countries, states, cities, hospital branches, branch departments, and branch doctors.',
+    oracleObjects: 'GBR_COUNTRIES · GBR_STATES · GBR_CITIES · GBR_GLOBAL_DEPARTMENTS · GBR_GLOBAL_DOCTORS',
+  },
   profile: {
     title: 'My Profile',
     summary: 'View and update your personal contact details and clinical account metadata.',

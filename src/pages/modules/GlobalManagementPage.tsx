@@ -1,0 +1,2098 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Building2,
+  Globe2,
+  Hospital,
+  Link2,
+  MapPin,
+  Plus,
+  RefreshCw,
+  Search,
+  Stethoscope,
+} from 'lucide-react';
+import type {
+  Department,
+  Doctor,
+  GlobalNetworkPayload,
+  RouteKey,
+} from '../../types/opd';
+import { apiClient } from '../../services/apiClient';
+import { globalApi } from '../../services/globalApi';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
+import {
+  BRANCH_TIER_LABELS,
+  filterBranchesByHierarchy,
+  filterCitiesByStateOrCountry,
+  filterStatesByCountry,
+  formatGlobalCurrency,
+  getBranchDepartments,
+  validateCreateBranchPayload,
+  validateCreateCityPayload,
+  validateCreateCountryPayload,
+  validateCreateGlobalDepartmentPayload,
+  validateCreateGlobalDoctorPayload,
+  validateCreateStatePayload,
+} from '../../utils/globalBranch';
+import { getCountryVisual } from '../../utils/globalBranchMedia';
+import { Modal } from '../../components/common/Modal';
+import { PersonAvatar } from '../../components/common/PersonAvatar';
+import { DashboardSkeleton } from '../../components/layout/SkeletonBlock';
+
+type ManagementTab = 'countries' | 'states' | 'cities' | 'branches' | 'departments' | 'doctors';
+
+interface GlobalManagementPageProps {
+  onNavigate: (route: RouteKey) => void;
+}
+
+export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) {
+  const { user } = useAuth();
+  const { notify } = useToast();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+
+  const [network, setNetwork] = useState<GlobalNetworkPayload | null>(null);
+  const [coreDepts, setCoreDepts] = useState<Department[]>([]);
+  const [coreDoctors, setCoreDoctors] = useState<Doctor[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<ManagementTab>('branches');
+  const [search, setSearch] = useState('');
+  const [filterCountryId, setFilterCountryId] = useState('ALL');
+  const [filterStateId, setFilterStateId] = useState('ALL');
+  const [filterBranchId, setFilterBranchId] = useState('ALL');
+
+  // Active create modal
+  const [createModal, setCreateModal] = useState<
+    | null
+    | 'country'
+    | 'state'
+    | 'city'
+    | 'branch'
+    | 'department'
+    | 'doctor'
+    | 'assign-hq-dept'
+    | 'assign-hq-doc'
+  >(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Country form
+  const [countryCode, setCountryCode] = useState('');
+  const [countryName, setCountryName] = useState('');
+  const [currencyCode, setCurrencyCode] = useState('');
+  const [currencySymbol, setCurrencySymbol] = useState('');
+  const [dialCode, setDialCode] = useState('+');
+  const [defaultTz, setDefaultTz] = useState('UTC');
+  const [fxRate, setFxRate] = useState('1');
+
+  // State form
+  const [stCountryId, setStCountryId] = useState('');
+  const [stateCode, setStateCode] = useState('');
+  const [stateName, setStateName] = useState('');
+
+  // City form
+  const [ctCountryId, setCtCountryId] = useState('');
+  const [ctStateId, setCtStateId] = useState('');
+  const [cityCode, setCityCode] = useState('');
+  const [cityName, setCityName] = useState('');
+  const [cityTz, setCityTz] = useState('Asia/Kolkata');
+
+  // Branch form
+  const [brCountryId, setBrCountryId] = useState('');
+  const [brStateId, setBrStateId] = useState('');
+  const [brCityId, setBrCityId] = useState('');
+  const [brCode, setBrCode] = useState('');
+  const [brName, setBrName] = useState('');
+  const [brAddress, setBrAddress] = useState('');
+  const [brPostal, setBrPostal] = useState('');
+  const [brPhone, setBrPhone] = useState('');
+  const [brEmail, setBrEmail] = useState('');
+  const [brTz, setBrTz] = useState('Asia/Kolkata');
+  const [brCurrency, setBrCurrency] = useState('INR');
+  const [brTier, setBrTier] = useState<'FLAGSHIP_HQ' | 'REGIONAL_HUB' | 'CITY_CLINIC'>('CITY_CLINIC');
+  const [brBeds, setBrBeds] = useState('60');
+  const [brEmergency, setBrEmergency] = useState<'Y' | 'N'>('Y');
+  const [brTelehealth, setBrTelehealth] = useState<'Y' | 'N'>('Y');
+
+  // Global Department form
+  const [deptBranchId, setDeptBranchId] = useState('');
+  const [deptCode, setDeptCode] = useState('');
+  const [deptName, setDeptName] = useState('');
+  const [deptDesc, setDeptDesc] = useState('');
+  const [deptFee, setDeptFee] = useState('500');
+  const [deptSpecialized, setDeptSpecialized] = useState<'Y' | 'N'>('Y');
+
+  // Global Doctor form
+  const [docBranchId, setDocBranchId] = useState('');
+  const [docDeptId, setDocDeptId] = useState('');
+  const [docFirstName, setDocFirstName] = useState('');
+  const [docLastName, setDocLastName] = useState('');
+  const [docSpec, setDocSpec] = useState('');
+  const [docFee, setDocFee] = useState('600');
+  const [docTele, setDocTele] = useState<'Y' | 'N'>('Y');
+  const [docEmployment, setDocEmployment] = useState('FULL_TIME');
+  const [docLoginEmail, setDocLoginEmail] = useState('');
+  const [docInitPassword, setDocInitPassword] = useState('Doctor@123');
+
+  // Assign HQ dept/doc forms
+  const [assignBranchId, setAssignBranchId] = useState('');
+  const [assignHqDeptId, setAssignHqDeptId] = useState('');
+  const [assignHqDocId, setAssignHqDocId] = useState('');
+  const [assignLocalFee, setAssignLocalFee] = useState('500');
+  const [assignPrimary, setAssignPrimary] = useState<'Y' | 'N'>('N');
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [net, depts, docs] = await Promise.all([
+        globalApi.getNetwork(),
+        apiClient.getDepartments().catch(() => [] as Department[]),
+        apiClient.getDoctors().catch(() => [] as Doctor[]),
+      ]);
+      setNetwork(net);
+      setCoreDepts(depts);
+      setCoreDoctors(docs);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to load Global Management console', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const countries = network?.countries ?? [];
+  const states = network?.states ?? [];
+  const cities = network?.cities ?? [];
+  const branches = network?.branches ?? [];
+  const globalDepartments = network?.global_departments ?? [];
+  const globalDoctors = network?.global_doctors ?? [];
+
+  const openModalWithDefaults = (modal: NonNullable<typeof createModal>) => {
+    const firstCountry = countries[0];
+    const firstCountryId = firstCountry ? String(firstCountry.country_id) : '';
+    const firstState = filterStatesByCountry(states, firstCountryId)[0];
+    const firstStateId = firstState ? String(firstState.state_id) : '';
+    const firstCity = filterCitiesByStateOrCountry(cities, {
+      countryId: firstCountryId,
+      stateId: firstStateId,
+    })[0];
+    const firstBranch = branches[0];
+
+    if (modal === 'country') {
+      setCountryCode('');
+      setCountryName('');
+      setCurrencyCode('');
+      setCurrencySymbol('');
+      setDialCode('+');
+      setDefaultTz('UTC');
+      setFxRate('1');
+    } else if (modal === 'state') {
+      setStCountryId(firstCountryId);
+      setStateCode('');
+      setStateName('');
+    } else if (modal === 'city') {
+      setCtCountryId(firstCountryId);
+      setCtStateId(firstStateId);
+      setCityCode('');
+      setCityName('');
+      setCityTz(firstCountry?.default_timezone || 'UTC');
+    } else if (modal === 'branch') {
+      setBrCountryId(firstCountryId);
+      setBrStateId(firstStateId);
+      setBrCityId(firstCity ? String(firstCity.city_id) : '');
+      setBrCode('');
+      setBrName('');
+      setBrAddress('');
+      setBrPostal('');
+      setBrPhone('');
+      setBrEmail('');
+      setBrTz(firstCity?.timezone_iana || firstCountry?.default_timezone || 'UTC');
+      setBrCurrency(firstCountry?.currency_code || 'USD');
+      setBrTier('CITY_CLINIC');
+      setBrBeds('60');
+      setBrEmergency('Y');
+      setBrTelehealth('Y');
+    } else if (modal === 'department') {
+      setDeptBranchId(firstBranch ? String(firstBranch.branch_id) : '');
+      setDeptCode('');
+      setDeptName('');
+      setDeptDesc('');
+      setDeptFee('500');
+      setDeptSpecialized('Y');
+    } else if (modal === 'doctor') {
+      const branchWithDepts =
+        branches.find((b) => getBranchDepartments(globalDepartments, b.branch_id).length > 0) ||
+        firstBranch;
+      const bid = branchWithDepts ? String(branchWithDepts.branch_id) : '';
+      setDocBranchId(bid);
+      const bDepts = getBranchDepartments(globalDepartments, Number(bid));
+      setDocDeptId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
+      setDocFirstName('');
+      setDocLastName('');
+      setDocSpec('');
+      setDocFee('600');
+      setDocTele('Y');
+      setDocEmployment('FULL_TIME');
+      setDocLoginEmail('');
+      setDocInitPassword('Doctor@123');
+    } else if (modal === 'assign-hq-dept') {
+      setAssignBranchId(firstBranch ? String(firstBranch.branch_id) : '');
+      setAssignHqDeptId(coreDepts[0] ? String(coreDepts[0].department_id) : '');
+      setAssignLocalFee('500');
+    } else if (modal === 'assign-hq-doc') {
+      setAssignBranchId(firstBranch ? String(firstBranch.branch_id) : '');
+      setAssignHqDocId(coreDoctors[0] ? String(coreDoctors[0].doctor_id) : '');
+      setAssignLocalFee('500');
+      setAssignPrimary('N');
+    }
+    setCreateModal(modal);
+  };
+
+  const handleSubmitCountry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateCreateCountryPayload({
+      country_code: countryCode,
+      country_name: countryName,
+      currency_code: currencyCode,
+      fx_rate_to_inr: fxRate,
+    });
+    if (err) {
+      notify(err, 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await globalApi.createCountry({
+        country_code: countryCode.trim().toUpperCase(),
+        country_name: countryName.trim(),
+        currency_code: currencyCode.trim().toUpperCase(),
+        currency_symbol: (currencySymbol || currencyCode).trim(),
+        phone_dial_code: dialCode.trim() || '+1',
+        default_timezone: defaultTz.trim() || 'UTC',
+        fx_rate_to_inr: Number(fxRate),
+      });
+      notify(`Added country ${countryName.trim()}`, 'success');
+      setCreateModal(null);
+      setActiveTab('countries');
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to add country', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitState = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateCreateStatePayload({
+      country_id: stCountryId,
+      state_code: stateCode,
+      state_name: stateName,
+    });
+    if (err) {
+      notify(err, 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await globalApi.createState({
+        country_id: Number(stCountryId),
+        state_code: stateCode.trim().toUpperCase(),
+        state_name: stateName.trim(),
+      });
+      notify(`Added state ${stateName.trim()}`, 'success');
+      setCreateModal(null);
+      setActiveTab('states');
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to add state', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitCity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateCreateCityPayload({
+      country_id: ctCountryId,
+      state_id: ctStateId,
+      city_code: cityCode,
+      city_name: cityName,
+    });
+    if (err) {
+      notify(err, 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await globalApi.createCity({
+        country_id: Number(ctCountryId),
+        state_id: Number(ctStateId),
+        city_code: cityCode.trim().toUpperCase(),
+        city_name: cityName.trim(),
+        timezone_iana: cityTz.trim() || 'UTC',
+      });
+      notify(`Added city ${cityName.trim()}`, 'success');
+      setCreateModal(null);
+      setActiveTab('cities');
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to add city', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const selectedCityObj = cities.find((c) => String(c.city_id) === brCityId);
+    const cityText = selectedCityObj?.city_name || '';
+    const err = validateCreateBranchPayload({
+      country_id: brCountryId,
+      state_id: brStateId,
+      city_id: brCityId,
+      branch_code: brCode,
+      branch_name: brName,
+      city: cityText,
+    });
+    if (err) {
+      notify(err, 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await globalApi.createBranch({
+        country_id: Number(brCountryId),
+        state_id: Number(brStateId),
+        city_id: Number(brCityId),
+        branch_code: brCode.trim().toUpperCase(),
+        branch_name: brName.trim(),
+        city: cityText,
+        address_line: brAddress.trim(),
+        postal_code: brPostal.trim(),
+        phone: brPhone.trim(),
+        email: brEmail.trim(),
+        timezone_iana: brTz.trim() || selectedCityObj?.timezone_iana || 'UTC',
+        currency_code: brCurrency.trim().toUpperCase() || 'USD',
+        branch_tier: brTier,
+        bed_capacity: Number(brBeds) || 40,
+        emergency_24x7: brEmergency,
+        telehealth_enabled: brTelehealth,
+      });
+      notify(`Commissioned branch ${brName.trim()}`, 'success');
+      setCreateModal(null);
+      setActiveTab('branches');
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to create branch', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitDept = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateCreateGlobalDepartmentPayload({
+      branch_id: deptBranchId,
+      department_code: deptCode,
+      department_name: deptName,
+      local_consultation_fee: deptFee,
+    });
+    if (err) {
+      notify(err, 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await globalApi.createGlobalDepartment({
+        branch_id: Number(deptBranchId),
+        department_code: deptCode.trim().toUpperCase(),
+        department_name: deptName.trim(),
+        description: deptDesc.trim(),
+        is_specialized: deptSpecialized,
+        local_consultation_fee: deptFee ? Number(deptFee) : null,
+      });
+      notify(`Added department ${deptName.trim()}`, 'success');
+      setCreateModal(null);
+      setActiveTab('departments');
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to add branch department', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitDoctor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateCreateGlobalDoctorPayload({
+      branch_id: docBranchId,
+      global_dept_id: docDeptId,
+      first_name: docFirstName,
+      last_name: docLastName,
+      local_consultation_fee: docFee,
+    });
+    if (err) {
+      notify(err, 'error');
+      return;
+    }
+    const targetBranch = branches.find((b) => String(b.branch_id) === docBranchId);
+    setSubmitting(true);
+    try {
+      const created = await globalApi.createGlobalDoctor({
+        branch_id: Number(docBranchId),
+        global_dept_id: Number(docDeptId),
+        first_name: docFirstName.trim(),
+        last_name: docLastName.trim(),
+        specialization: docSpec.trim(),
+        local_consultation_fee: Number(docFee),
+        currency_code: targetBranch?.currency_code,
+        tele_consult_flag: docTele,
+        employment_type: docEmployment,
+        login_email: docLoginEmail.trim() || undefined,
+        initial_password: docInitPassword.trim() || undefined,
+      });
+      notify(
+        `Added Dr. ${docFirstName.trim()} ${docLastName.trim()}${
+          created.login_email ? ` · Portal login: ${created.login_email}` : ''
+        }`,
+        'success',
+      );
+      setCreateModal(null);
+      setActiveTab('doctors');
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to add branch doctor', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleAssignHqDept = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignBranchId || !assignHqDeptId) return;
+    setSubmitting(true);
+    try {
+      await globalApi.assignHqDepartmentToBranch({
+        branch_id: Number(assignBranchId),
+        department_id: Number(assignHqDeptId),
+        local_consultation_fee: Number(assignLocalFee) || 500,
+        is_specialized: 'Y',
+        is_active: 'Y',
+      });
+      notify('Assigned core department to branch', 'success');
+      setCreateModal(null);
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to assign department', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleAssignHqDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignBranchId || !assignHqDocId) return;
+    setSubmitting(true);
+    try {
+      await globalApi.assignHqDoctorToBranch({
+        branch_id: Number(assignBranchId),
+        doctor_id: Number(assignHqDocId),
+        local_consultation_fee: Number(assignLocalFee) || 500,
+        is_primary_branch: assignPrimary,
+        is_active: 'Y',
+      });
+      notify('Assigned core doctor to branch', 'success');
+      setCreateModal(null);
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to assign doctor', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const q = search.trim().toLowerCase();
+  const filteredCountries = useMemo(
+    () =>
+      countries.filter(
+        (c) =>
+          !q ||
+          c.country_name.toLowerCase().includes(q) ||
+          c.country_code.toLowerCase().includes(q) ||
+          c.currency_code.toLowerCase().includes(q),
+      ),
+    [countries, q],
+  );
+  const filteredStates = useMemo(
+    () =>
+      filterStatesByCountry(states, filterCountryId).filter(
+        (s) =>
+          !q ||
+          s.state_name.toLowerCase().includes(q) ||
+          s.state_code.toLowerCase().includes(q) ||
+          (s.country_name || '').toLowerCase().includes(q),
+      ),
+    [states, filterCountryId, q],
+  );
+  const filteredCities = useMemo(
+    () =>
+      filterCitiesByStateOrCountry(cities, {
+        countryId: filterCountryId,
+        stateId: filterStateId,
+      }).filter(
+        (ct) =>
+          !q ||
+          ct.city_name.toLowerCase().includes(q) ||
+          ct.city_code.toLowerCase().includes(q) ||
+          (ct.state_name || '').toLowerCase().includes(q),
+      ),
+    [cities, filterCountryId, filterStateId, q],
+  );
+  const filteredBranches = useMemo(
+    () =>
+      filterBranchesByHierarchy(branches, {
+        countryId: filterCountryId,
+        stateId: filterStateId,
+        search: q,
+      }),
+    [branches, filterCountryId, filterStateId, q],
+  );
+  const filteredGlobalDepts = useMemo(
+    () =>
+      globalDepartments.filter((d) => {
+        if (filterBranchId !== 'ALL' && String(d.branch_id) !== filterBranchId) return false;
+        if (!q) return true;
+        return (
+          d.department_name.toLowerCase().includes(q) ||
+          d.department_code.toLowerCase().includes(q) ||
+          (d.branch_name || '').toLowerCase().includes(q)
+        );
+      }),
+    [globalDepartments, filterBranchId, q],
+  );
+  const filteredGlobalDocs = useMemo(
+    () =>
+      globalDoctors.filter((doc) => {
+        if (filterBranchId !== 'ALL' && String(doc.branch_id) !== filterBranchId) return false;
+        if (!q) return true;
+        return (
+          `${doc.first_name} ${doc.last_name}`.toLowerCase().includes(q) ||
+          (doc.department_name || '').toLowerCase().includes(q) ||
+          (doc.specialization || '').toLowerCase().includes(q) ||
+          (doc.branch_name || '').toLowerCase().includes(q)
+        );
+      }),
+    [globalDoctors, filterBranchId, q],
+  );
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-white p-6">
+        <h2 className="text-base font-semibold text-slate-900">Super Admin Access Required</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Adding global countries, states, cities, and branches is restricted to the Super Admin governance portal.
+        </p>
+        <button
+          type="button"
+          onClick={() => onNavigate('global-network')}
+          className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800"
+        >
+          Open Global Network Explorer
+        </button>
+      </div>
+    );
+  }
+
+  if (loading && !network) {
+    return <DashboardSkeleton />;
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Super Admin Global Expansion Header */}
+      <section className="relative overflow-hidden rounded-2xl border border-teal-200/80 bg-gradient-to-r from-teal-50 via-teal-50/40 to-white p-5 shadow-[0_4px_20px_-6px_rgba(13,148,136,0.12)] sm:p-6">
+        <Globe2
+          className="pointer-events-none absolute -bottom-5 -right-3 h-36 w-36 text-teal-700/[0.06]"
+          aria-hidden="true"
+        />
+        <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+              Global Expansion &amp; Branch Governance
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Provision new countries, states, cities, hospital branches, branch-distinct clinical departments, and specialist doctors inside the isolated GBR sidecar layer.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('country')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+              <span>Add Country</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('state')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+              <span>Add State</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('city')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+              <span>Add City</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('branch')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-800 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Branch</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('department')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Department</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('doctor')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Doctor</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 6 Entity Count Cards */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {[
+          { tab: 'countries' as const, label: 'Countries', count: countries.length, icon: Globe2 },
+          { tab: 'states' as const, label: 'States / Regions', count: states.length, icon: MapPin },
+          { tab: 'cities' as const, label: 'Cities', count: cities.length, icon: Building2 },
+          { tab: 'branches' as const, label: 'Hospital Branches', count: branches.length, icon: Hospital },
+          { tab: 'departments' as const, label: 'Branch Depts', count: globalDepartments.length, icon: Building2 },
+          { tab: 'doctors' as const, label: 'Branch Doctors', count: globalDoctors.length, icon: Stethoscope },
+        ].map((item) => {
+          const Icon = item.icon;
+          const isCurrent = activeTab === item.tab;
+          return (
+            <button
+              key={item.tab}
+              type="button"
+              onClick={() => setActiveTab(item.tab)}
+              className={`rounded-xl border p-4 text-left transition-all ${
+                isCurrent
+                  ? 'border-teal-700 bg-teal-50/50 ring-1 ring-teal-700/20'
+                  : 'border-slate-200 bg-white hover:border-teal-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                <span>{item.label}</span>
+                <Icon className="h-4 w-4 text-teal-700" aria-hidden="true" />
+              </div>
+              <p className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                {item.count}
+              </p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tabs + Search / Filter Toolbar */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
+            {(
+              [
+                ['countries', 'Countries'],
+                ['states', 'States'],
+                ['cities', 'Cities'],
+                ['branches', 'Branches'],
+                ['departments', 'Branch Depts'],
+                ['doctors', 'Branch Doctors'],
+              ] as Array<[ManagementTab, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === key
+                    ? 'bg-white text-teal-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(activeTab === 'states' || activeTab === 'cities' || activeTab === 'branches') && (
+              <select
+                aria-label="Filter by country"
+                value={filterCountryId}
+                onChange={(e) => {
+                  setFilterCountryId(e.target.value);
+                  setFilterStateId('ALL');
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="ALL">All Countries</option>
+                {countries.map((c) => (
+                  <option key={c.country_id} value={String(c.country_id)}>
+                    {c.country_name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {(activeTab === 'cities' || activeTab === 'branches') && (
+              <select
+                aria-label="Filter by state"
+                value={filterStateId}
+                onChange={(e) => setFilterStateId(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="ALL">All States</option>
+                {filterStatesByCountry(states, filterCountryId).map((s) => (
+                  <option key={s.state_id} value={String(s.state_id)}>
+                    {s.state_name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {(activeTab === 'departments' || activeTab === 'doctors') && (
+              <select
+                aria-label="Filter by branch"
+                value={filterBranchId}
+                onChange={(e) => setFilterBranchId(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="ALL">All Branches</option>
+                {branches.map((b) => (
+                  <option key={b.branch_id} value={String(b.branch_id)}>
+                    {b.branch_name} ({b.branch_code})
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter list..."
+                className="rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Active Tab Content */}
+      {activeTab === 'countries' && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Countries ({filteredCountries.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('country')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Country</span>
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Country</th>
+                  <th className="px-4 py-3">Code</th>
+                  <th className="px-4 py-3">Currency</th>
+                  <th className="px-4 py-3">Dial Code</th>
+                  <th className="px-4 py-3">Default Timezone</th>
+                  <th className="px-4 py-3 text-right">FX Rate to INR</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {filteredCountries.map((c) => (
+                  <tr key={c.country_id} className="hover:bg-teal-50/35">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-3">
+                        <img
+                          src={getCountryVisual(c.country_code).src}
+                          alt={c.country_name}
+                          referrerPolicy="no-referrer"
+                          className="h-9 w-12 rounded-md object-cover border border-slate-200"
+                        />
+                        <span className="font-semibold text-slate-900">{c.country_name}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-700">
+                      {c.country_code}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-800">
+                      {c.currency_code} ({c.currency_symbol})
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                      {c.phone_dial_code}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                      {c.default_timezone}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800">
+                      {c.fx_rate_to_inr}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'states' && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-slate-900">
+              States &amp; Regions ({filteredStates.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('state')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add State</span>
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">State / Region</th>
+                  <th className="px-4 py-3">State Code</th>
+                  <th className="px-4 py-3">Country</th>
+                  <th className="px-4 py-3 text-right">Cities</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {filteredStates.map((s) => (
+                  <tr key={s.state_id} className="hover:bg-teal-50/35">
+                    <td className="px-4 py-3 font-semibold text-slate-900">{s.state_name}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-700">{s.state_code}</td>
+                    <td className="px-4 py-3 text-slate-700">
+                      {s.country_name} ({s.country_code})
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-xs text-slate-700">
+                      {cities.filter((ct) => Number(ct.state_id) === Number(s.state_id)).length}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'cities' && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Cities ({filteredCities.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('city')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add City</span>
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">City</th>
+                  <th className="px-4 py-3">City Code</th>
+                  <th className="px-4 py-3">State / Region</th>
+                  <th className="px-4 py-3">Country</th>
+                  <th className="px-4 py-3">Timezone</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredCities.map((ct) => (
+                  <tr key={ct.city_id} className="hover:bg-teal-50/35">
+                    <td className="px-4 py-3 font-semibold text-slate-900">{ct.city_name}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-700">{ct.city_code}</td>
+                    <td className="px-4 py-3 text-slate-700">{ct.state_name}</td>
+                    <td className="px-4 py-3 text-slate-700">{ct.country_code}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                      {ct.timezone_iana}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'branches' && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Hospital Branches ({filteredBranches.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('branch')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Branch</span>
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Hospital Branch</th>
+                  <th className="px-4 py-3">Location</th>
+                  <th className="px-4 py-3">Tier &amp; Capacity</th>
+                  <th className="px-4 py-3">Currency / TZ</th>
+                  <th className="px-4 py-3 text-right">Depts / Doctors</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {filteredBranches.map((b) => {
+                  const globalDeptCnt = globalDepartments.filter(
+                    (d) => d.branch_id === b.branch_id,
+                  ).length;
+                  const globalDocCnt = globalDoctors.filter((d) => d.branch_id === b.branch_id).length;
+                  const deptCnt =
+                    globalDeptCnt > 0
+                      ? globalDeptCnt
+                      : b.is_headquarters === 'Y'
+                        ? coreDepts.length
+                        : 0;
+                  const docCnt =
+                    globalDocCnt > 0
+                      ? globalDocCnt
+                      : b.is_headquarters === 'Y'
+                        ? coreDoctors.length
+                        : 0;
+                  return (
+                    <tr key={b.branch_id} className="hover:bg-teal-50/35">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={getCountryVisual(b.country_code).src}
+                            alt={b.branch_name}
+                            referrerPolicy="no-referrer"
+                            className="h-10 w-14 rounded-md object-cover border border-slate-200"
+                          />
+                          <div>
+                            <p className="font-semibold text-slate-900">{b.branch_name}</p>
+                            <p className="font-mono text-xs text-slate-500">{b.branch_code}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {b.city}
+                        {b.state_name ? `, ${b.state_name}` : ''} · {b.country_name}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {BRANCH_TIER_LABELS[b.branch_tier || 'CITY_CLINIC']} ·{' '}
+                        <span className="font-mono">{b.bed_capacity ?? 40} beds</span>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                        {b.currency_code} · {b.timezone_iana}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800 whitespace-nowrap">
+                        {deptCnt} depts · {docCnt} docs
+                        {b.is_headquarters === 'Y' && globalDeptCnt === 0 ? ' (HQ)' : ''}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'departments' && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Branch-Distinct Departments ({filteredGlobalDepts.length})
+            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openModalWithDefaults('assign-hq-dept')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Link2 className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                <span>Assign HQ Dept</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openModalWithDefaults('department')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add Branch Department</span>
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Department</th>
+                  <th className="px-4 py-3">Code</th>
+                  <th className="px-4 py-3">Hospital Branch</th>
+                  <th className="px-4 py-3 text-right">Local Fee</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {filteredGlobalDepts.map((d) => (
+                  <tr key={d.global_dept_id} className="hover:bg-teal-50/35">
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">{d.department_name}</p>
+                      {d.description && (
+                        <p className="text-xs text-slate-500 line-clamp-1">{d.description}</p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                      {d.department_code}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">
+                      {d.branch_name} ({d.city})
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800">
+                      {d.local_consultation_fee != null
+                        ? formatGlobalCurrency(d.local_consultation_fee, d.currency_code || 'INR')
+                        : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'doctors' && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Branch-Distinct Specialists ({filteredGlobalDocs.length})
+            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openModalWithDefaults('assign-hq-doc')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Link2 className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                <span>Assign HQ Doctor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openModalWithDefaults('doctor')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add Branch Doctor</span>
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Doctor</th>
+                  <th className="px-4 py-3">Department &amp; Specialization</th>
+                  <th className="px-4 py-3">Branch</th>
+                  <th className="px-4 py-3">Telehealth</th>
+                  <th className="px-4 py-3 text-right">Local Fee</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {filteredGlobalDocs.map((doc) => {
+                  const fullName = `Dr. ${doc.first_name} ${doc.last_name}`;
+                  const emailSlug = [
+                    String(doc.first_name || '').replace(/^dr\.?\s*/i, '').trim(),
+                    String(doc.last_name || '').trim(),
+                  ]
+                    .filter(Boolean)
+                    .join('.')
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, '.')
+                    .replace(/^\.+|\.+$/g, '');
+                  const portalEmail = `${emailSlug || 'doctor'}@hospital.com`;
+                  return (
+                    <tr key={doc.global_doctor_id} className="hover:bg-teal-50/35">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2.5">
+                          <PersonAvatar name={fullName} size="xs" />
+                          <div>
+                            <p className="font-semibold text-slate-900">{fullName}</p>
+                            <p className="font-mono text-[11px] text-slate-500">{portalEmail}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        <p className="font-medium text-slate-900">{doc.department_name}</p>
+                        <p className="text-slate-500">{doc.specialization || 'Consultant'}</p>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {doc.branch_name} ({doc.city})
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {doc.tele_consult_flag === 'Y' ? 'Video & In-Person' : 'In-Person Only'}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800">
+                        {formatGlobalCurrency(doc.local_consultation_fee, doc.currency_code)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Modal: Add Country */}
+      <Modal
+        open={createModal === 'country'}
+        onClose={() => setCreateModal(null)}
+        title="Add Country to Global CarePulse"
+      >
+        <form onSubmit={handleSubmitCountry} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Country Code</label>
+              <input
+                required
+                value={countryCode}
+                onChange={(e) => setCountryCode(e.target.value)}
+                placeholder="JP, DE, AU"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Country Name</label>
+              <input
+                required
+                value={countryName}
+                onChange={(e) => setCountryName(e.target.value)}
+                placeholder="Japan"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Currency Code</label>
+              <input
+                required
+                value={currencyCode}
+                onChange={(e) => setCurrencyCode(e.target.value)}
+                placeholder="JPY"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Symbol</label>
+              <input
+                value={currencySymbol}
+                onChange={(e) => setCurrencySymbol(e.target.value)}
+                placeholder="¥"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Dial Code</label>
+              <input
+                value={dialCode}
+                onChange={(e) => setDialCode(e.target.value)}
+                placeholder="+81"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Default Timezone</label>
+              <input
+                value={defaultTz}
+                onChange={(e) => setDefaultTz(e.target.value)}
+                placeholder="Asia/Tokyo"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">FX Rate to INR</label>
+              <input
+                type="number"
+                step="0.0001"
+                required
+                value={fxRate}
+                onChange={(e) => setFxRate(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(null)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting ? 'Saving...' : 'Save Country'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Add State */}
+      <Modal
+        open={createModal === 'state'}
+        onClose={() => setCreateModal(null)}
+        title="Add State / Region"
+      >
+        <form onSubmit={handleSubmitState} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Country</label>
+            <select
+              value={stCountryId}
+              onChange={(e) => setStCountryId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {countries.map((c) => (
+                <option key={c.country_id} value={String(c.country_id)}>
+                  {c.country_name} ({c.country_code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">State Code</label>
+              <input
+                required
+                value={stateCode}
+                onChange={(e) => setStateCode(e.target.value)}
+                placeholder="TG, KL, TX"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">State / Region Name</label>
+              <input
+                required
+                value={stateName}
+                onChange={(e) => setStateName(e.target.value)}
+                placeholder="Telangana"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(null)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting ? 'Saving...' : 'Save State'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Add City */}
+      <Modal
+        open={createModal === 'city'}
+        onClose={() => setCreateModal(null)}
+        title="Add City"
+      >
+        <form onSubmit={handleSubmitCity} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Country</label>
+              <select
+                value={ctCountryId}
+                onChange={(e) => {
+                  const cid = e.target.value;
+                  setCtCountryId(cid);
+                  const firstSt = filterStatesByCountry(states, cid)[0];
+                  setCtStateId(firstSt ? String(firstSt.state_id) : '');
+                  const cObj = countries.find((c) => String(c.country_id) === cid);
+                  if (cObj) setCityTz(cObj.default_timezone);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {countries.map((c) => (
+                  <option key={c.country_id} value={String(c.country_id)}>
+                    {c.country_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">State / Region</label>
+              <select
+                value={ctStateId}
+                onChange={(e) => setCtStateId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {filterStatesByCountry(states, ctCountryId).map((s) => (
+                  <option key={s.state_id} value={String(s.state_id)}>
+                    {s.state_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">City Code</label>
+              <input
+                required
+                value={cityCode}
+                onChange={(e) => setCityCode(e.target.value)}
+                placeholder="HYD"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">City Name</label>
+              <input
+                required
+                value={cityName}
+                onChange={(e) => setCityName(e.target.value)}
+                placeholder="Hyderabad"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">IANA Timezone</label>
+              <input
+                value={cityTz}
+                onChange={(e) => setCityTz(e.target.value)}
+                placeholder="Asia/Kolkata"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(null)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting ? 'Saving...' : 'Save City'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Add Hospital Branch */}
+      <Modal
+        open={createModal === 'branch'}
+        onClose={() => setCreateModal(null)}
+        title="Commission New Hospital Branch"
+        maxWidth="xl"
+      >
+        <form onSubmit={handleSubmitBranch} className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Country</label>
+              <select
+                value={brCountryId}
+                onChange={(e) => {
+                  const cid = e.target.value;
+                  setBrCountryId(cid);
+                  const nextStates = filterStatesByCountry(states, cid);
+                  const sid = nextStates[0] ? String(nextStates[0].state_id) : '';
+                  setBrStateId(sid);
+                  const nextCities = filterCitiesByStateOrCountry(cities, { countryId: cid, stateId: sid });
+                  const ctid = nextCities[0] ? String(nextCities[0].city_id) : '';
+                  setBrCityId(ctid);
+                  const cObj = countries.find((c) => String(c.country_id) === cid);
+                  if (cObj) {
+                    setBrCurrency(cObj.currency_code);
+                    setBrTz(nextCities[0]?.timezone_iana || cObj.default_timezone);
+                  }
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {countries.map((c) => (
+                  <option key={c.country_id} value={String(c.country_id)}>
+                    {c.country_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">State / Region</label>
+              <select
+                value={brStateId}
+                onChange={(e) => {
+                  const sid = e.target.value;
+                  setBrStateId(sid);
+                  const nextCities = filterCitiesByStateOrCountry(cities, {
+                    countryId: brCountryId,
+                    stateId: sid,
+                  });
+                  setBrCityId(nextCities[0] ? String(nextCities[0].city_id) : '');
+                  if (nextCities[0]) setBrTz(nextCities[0].timezone_iana);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {filterStatesByCountry(states, brCountryId).map((s) => (
+                  <option key={s.state_id} value={String(s.state_id)}>
+                    {s.state_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">City</label>
+              <select
+                value={brCityId}
+                onChange={(e) => {
+                  const ctid = e.target.value;
+                  setBrCityId(ctid);
+                  const ctObj = cities.find((c) => String(c.city_id) === ctid);
+                  if (ctObj) setBrTz(ctObj.timezone_iana);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {filterCitiesByStateOrCountry(cities, {
+                  countryId: brCountryId,
+                  stateId: brStateId,
+                }).map((ct) => (
+                  <option key={ct.city_id} value={String(ct.city_id)}>
+                    {ct.city_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Branch Code</label>
+              <input
+                required
+                value={brCode}
+                onChange={(e) => setBrCode(e.target.value)}
+                placeholder="IN-BLR-JAY"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700">Branch Name</label>
+              <input
+                required
+                value={brName}
+                onChange={(e) => setBrName(e.target.value)}
+                placeholder="CarePulse Bengaluru Jayanagar"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700">Street Address</label>
+              <input
+                value={brAddress}
+                onChange={(e) => setBrAddress(e.target.value)}
+                placeholder="11th Main Road, 4th Block"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Postal Code</label>
+              <input
+                value={brPostal}
+                onChange={(e) => setBrPostal(e.target.value)}
+                placeholder="560011"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Tier</label>
+              <select
+                value={brTier}
+                onChange={(e) =>
+                  setBrTier(e.target.value as 'FLAGSHIP_HQ' | 'REGIONAL_HUB' | 'CITY_CLINIC')
+                }
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="CITY_CLINIC">City Clinic</option>
+                <option value="REGIONAL_HUB">Regional Hub</option>
+                <option value="FLAGSHIP_HQ">Flagship HQ</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Bed Capacity</label>
+              <input
+                type="number"
+                value={brBeds}
+                onChange={(e) => setBrBeds(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Currency</label>
+              <input
+                value={brCurrency}
+                onChange={(e) => setBrCurrency(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Timezone</label>
+              <input
+                value={brTz}
+                onChange={(e) => setBrTz(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Phone</label>
+              <input
+                value={brPhone}
+                onChange={(e) => setBrPhone(e.target.value)}
+                placeholder="+91-80-4000-1500"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Branch Email</label>
+              <input
+                type="email"
+                value={brEmail}
+                onChange={(e) => setBrEmail(e.target.value)}
+                placeholder="branch@carepulse.global"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-5 pt-1 text-xs text-slate-700">
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={brEmergency === 'Y'}
+                onChange={(e) => setBrEmergency(e.target.checked ? 'Y' : 'N')}
+                className="h-4 w-4 rounded border-slate-300 text-teal-700"
+              />
+              <span>24x7 Emergency Unit</span>
+            </label>
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={brTelehealth === 'Y'}
+                onChange={(e) => setBrTelehealth(e.target.checked ? 'Y' : 'N')}
+                className="h-4 w-4 rounded border-slate-300 text-teal-700"
+              />
+              <span>Telehealth Enabled</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(null)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting ? 'Commissioning...' : 'Create Branch'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Add Branch Department */}
+      <Modal
+        open={createModal === 'department'}
+        onClose={() => setCreateModal(null)}
+        title="Add Branch-Distinct Department"
+      >
+        <form onSubmit={handleSubmitDept} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Hospital Branch</label>
+            <select
+              value={deptBranchId}
+              onChange={(e) => setDeptBranchId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {branches.map((b) => (
+                <option key={b.branch_id} value={String(b.branch_id)}>
+                  {b.branch_name} ({b.currency_code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Dept Code</label>
+              <input
+                required
+                value={deptCode}
+                onChange={(e) => setDeptCode(e.target.value)}
+                placeholder="NEUR"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="block text-xs font-semibold text-slate-700">Department Name</label>
+              <input
+                required
+                value={deptName}
+                onChange={(e) => setDeptName(e.target.value)}
+                placeholder="Interventional Neurology"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Local Consultation Fee
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                value={deptFee}
+                onChange={(e) => setDeptFee(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={deptSpecialized === 'Y'}
+                  onChange={(e) => setDeptSpecialized(e.target.checked ? 'Y' : 'N')}
+                  className="h-4 w-4 rounded border-slate-300 text-teal-700"
+                />
+                <span>Specialized Center</span>
+              </label>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Description</label>
+            <textarea
+              rows={2}
+              value={deptDesc}
+              onChange={(e) => setDeptDesc(e.target.value)}
+              placeholder="Clinical focus & diagnostic services"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(null)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting ? 'Saving...' : 'Add Department'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Add Branch Doctor */}
+      <Modal
+        open={createModal === 'doctor'}
+        onClose={() => setCreateModal(null)}
+        title="Add Branch Specialist Doctor"
+      >
+        <form onSubmit={handleSubmitDoctor} className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Hospital Branch</label>
+              <select
+                value={docBranchId}
+                onChange={(e) => {
+                  const bid = e.target.value;
+                  setDocBranchId(bid);
+                  const bDepts = getBranchDepartments(globalDepartments, Number(bid));
+                  setDocDeptId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {branches.map((b) => (
+                  <option key={b.branch_id} value={String(b.branch_id)}>
+                    {b.branch_name} ({b.currency_code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Branch Department
+              </label>
+              <select
+                value={docDeptId}
+                onChange={(e) => setDocDeptId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {getBranchDepartments(globalDepartments, Number(docBranchId)).length === 0 ? (
+                  <option value="">Add a department to this branch first</option>
+                ) : (
+                  getBranchDepartments(globalDepartments, Number(docBranchId)).map((d) => (
+                    <option key={d.global_dept_id} value={String(d.global_dept_id)}>
+                      {d.department_name} ({d.department_code})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">First Name</label>
+              <input
+                required
+                value={docFirstName}
+                onChange={(e) => setDocFirstName(e.target.value)}
+                placeholder="Arjun"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Last Name</label>
+              <input
+                required
+                value={docLastName}
+                onChange={(e) => setDocLastName(e.target.value)}
+                placeholder="Nair"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Specialization</label>
+              <input
+                value={docSpec}
+                onChange={(e) => setDocSpec(e.target.value)}
+                placeholder="Interventional Cardiology"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Local Consultation Fee
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={docFee}
+                onChange={(e) => setDocFee(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Employment Type</label>
+              <select
+                value={docEmployment}
+                onChange={(e) => setDocEmployment(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="FULL_TIME">FULL_TIME</option>
+                <option value="PART_TIME">PART_TIME</option>
+                <option value="VISITING">VISITING</option>
+              </select>
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={docTele === 'Y'}
+                  onChange={(e) => setDocTele(e.target.checked ? 'Y' : 'N')}
+                  className="h-4 w-4 rounded border-slate-300 text-teal-700"
+                />
+                <span>Supports Tele-Consultation</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Portal Login Email (auto-generated if blank)
+              </label>
+              <input
+                type="email"
+                value={docLoginEmail}
+                onChange={(e) => setDocLoginEmail(e.target.value)}
+                placeholder="doctor.name@hospital.com"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Initial Portal Password
+              </label>
+              <input
+                type="password"
+                value={docInitPassword}
+                onChange={(e) => setDocInitPassword(e.target.value)}
+                placeholder="Doctor@123"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(null)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting ? 'Onboarding...' : 'Add Branch Doctor'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Assign HQ Department to Branch */}
+      <Modal
+        open={createModal === 'assign-hq-dept'}
+        onClose={() => setCreateModal(null)}
+        title="Assign Core HQ Department to Branch"
+      >
+        <form onSubmit={handleAssignHqDept} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Branch</label>
+            <select
+              value={assignBranchId}
+              onChange={(e) => setAssignBranchId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {branches.map((b) => (
+                <option key={b.branch_id} value={String(b.branch_id)}>
+                  {b.branch_name} ({b.currency_code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Core Department</label>
+            <select
+              value={assignHqDeptId}
+              onChange={(e) => setAssignHqDeptId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {coreDepts.map((d) => (
+                <option key={d.department_id} value={String(d.department_id)}>
+                  {d.department_name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Local Fee Override</label>
+            <input
+              type="number"
+              step="0.01"
+              value={assignLocalFee}
+              onChange={(e) => setAssignLocalFee(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(null)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting ? 'Assigning...' : 'Assign Department'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Assign HQ Doctor to Branch */}
+      <Modal
+        open={createModal === 'assign-hq-doc'}
+        onClose={() => setCreateModal(null)}
+        title="Assign Core HQ Doctor to Branch"
+      >
+        <form onSubmit={handleAssignHqDoc} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Branch</label>
+            <select
+              value={assignBranchId}
+              onChange={(e) => setAssignBranchId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {branches.map((b) => (
+                <option key={b.branch_id} value={String(b.branch_id)}>
+                  {b.branch_name} ({b.currency_code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Core Doctor</label>
+            <select
+              value={assignHqDocId}
+              onChange={(e) => setAssignHqDocId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {coreDoctors.map((d) => (
+                <option key={d.doctor_id} value={String(d.doctor_id)}>
+                  Dr. {d.first_name} {d.last_name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Local Fee</label>
+              <input
+                type="number"
+                step="0.01"
+                value={assignLocalFee}
+                onChange={(e) => setAssignLocalFee(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={assignPrimary === 'Y'}
+                  onChange={(e) => setAssignPrimary(e.target.checked ? 'Y' : 'N')}
+                  className="h-4 w-4 rounded border-slate-300 text-teal-700"
+                />
+                <span>Set as Primary Branch</span>
+              </label>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModal(null)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting ? 'Assigning...' : 'Assign Doctor'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}

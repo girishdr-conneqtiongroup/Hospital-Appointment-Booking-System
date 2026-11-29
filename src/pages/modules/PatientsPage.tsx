@@ -48,6 +48,7 @@ export function PatientsPage({ mode = 'directory', onRegistered }: PatientsPageP
   const [dob, setDob] = useState('');
   const [gender, setGender] = useState<'MALE' | 'FEMALE' | 'OTHER' | ''>('');
   const [bloodGroup, setBloodGroup] = useState('');
+  const [initialPassword, setInitialPassword] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -88,6 +89,7 @@ export function PatientsPage({ mode = 'directory', onRegistered }: PatientsPageP
     setDob(pat?.date_of_birth ? pat.date_of_birth.slice(0, 10) : '');
     setGender((pat?.gender as 'MALE' | 'FEMALE' | 'OTHER' | '') || '');
     setBloodGroup(pat?.blood_group || '');
+    setInitialPassword('');
   };
 
   const openCreate = () => {
@@ -118,13 +120,24 @@ export function PatientsPage({ mode = 'directory', onRegistered }: PatientsPageP
         date_of_birth: dob || undefined,
         gender: gender || undefined,
         blood_group: bloodGroup.trim() || undefined,
+        initial_password: initialPassword.trim() || undefined,
       };
       if (editingPatient) {
-        await apiClient.updatePatient(editingPatient.patient_id, payload);
-        notify('Patient record updated', 'success');
+        const res = await apiClient.updatePatient(editingPatient.patient_id, payload);
+        notify(
+          res.login_email
+            ? `Patient record updated · Portal login active (${res.login_email})`
+            : 'Patient record updated',
+          'success',
+        );
       } else {
-        await apiClient.createPatient(payload);
-        notify('Patient registered in Oracle database', 'success');
+        const res = await apiClient.createPatient(payload);
+        notify(
+          res.login_email
+            ? `Patient registered in Oracle · Portal login ready (${res.login_email})`
+            : 'Patient registered in Oracle database',
+          'success',
+        );
       }
       setCreateOpen(false);
       resetForm(null);
@@ -563,6 +576,23 @@ export function PatientsPage({ mode = 'directory', onRegistered }: PatientsPageP
                 className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
               />
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="pat-portal-pw" className="block text-sm font-medium text-slate-700">
+              Portal Password{' '}
+              <span className="font-normal text-xs text-slate-500">
+                (optional — defaults to Patient@123 when email is provided)
+              </span>
+            </label>
+            <input
+              id="pat-portal-pw"
+              type="password"
+              value={initialPassword}
+              onChange={(e) => setInitialPassword(e.target.value)}
+              placeholder={editingPatient ? 'Leave blank to keep existing password' : 'Patient@123'}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+            />
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-2">

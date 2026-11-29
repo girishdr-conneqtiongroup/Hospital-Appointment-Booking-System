@@ -4,6 +4,7 @@ import {
   Download,
   KeyRound,
   Lock,
+  RefreshCw,
   RotateCcw,
   Shield,
   ShieldAlert,
@@ -88,6 +89,7 @@ export function UsersRolesPage() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [savingPw, setSavingPw] = useState(false);
+  const [syncingAccounts, setSyncingAccounts] = useState(false);
 
   const canCreate = hasModulePermission(actor, 'USERS', 'CREATE');
   const canUpdateUser = hasModulePermission(actor, 'USERS', 'UPDATE');
@@ -317,6 +319,19 @@ export function UsersRolesPage() {
     }
   };
 
+  const handleSyncAccounts = async () => {
+    setSyncingAccounts(true);
+    try {
+      const res = await apiClient.syncRegisteredAccounts();
+      notify(res.message || 'Registered accounts synced to Oracle ORDS', 'success');
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to sync registered accounts', 'error');
+    } finally {
+      setSyncingAccounts(false);
+    }
+  };
+
   const handleExportCsv = () => {
     if (filteredUsers.length === 0) {
       notify('No matching users to export', 'info');
@@ -377,10 +392,26 @@ export function UsersRolesPage() {
                   Protected Root
                 </span>
               )}
+              {row.role === 'DOCTOR' && row.portal_scope === 'GLOBAL_BRANCH' && (
+                <span className="inline-flex items-center rounded border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                  {row.branch_name || 'Global Branch'}
+                </span>
+              )}
+              {row.role === 'DOCTOR' && row.doctor_id && row.portal_scope !== 'GLOBAL_BRANCH' && (
+                <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                  HQ OPD
+                </span>
+              )}
             </div>
-            <p className="text-xs text-slate-500">
-              {row.email} · <span className="font-mono">{row.username}</span>
-            </p>
+            {row.needs_email || !row.email ? (
+              <p className="text-xs font-medium text-amber-700">
+                No email on file — edit patient record to enable login
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500">
+                {row.email} · <span className="font-mono">{row.username}</span>
+              </p>
+            )}
           </div>
         </div>
       ),
@@ -497,7 +528,7 @@ export function UsersRolesPage() {
                 <span>Role</span>
               </button>
             )}
-            {canUpdateUser && pwCheck.allowed && (
+            {canUpdateUser && pwCheck.allowed && !row.needs_email && Boolean(row.email) && (
               <button
                 type="button"
                 onClick={() => {
@@ -528,6 +559,20 @@ export function UsersRolesPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canUpdateUser && (
+            <button
+              type="button"
+              disabled={syncingAccounts}
+              onClick={() => void handleSyncAccounts()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncingAccounts ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{syncingAccounts ? 'Syncing Accounts...' : 'Sync Registered Accounts'}</span>
+            </button>
+          )}
           {canExport && (
             <button
               type="button"

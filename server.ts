@@ -19,6 +19,7 @@ import type {
   Doctor,
   DoctorLeave,
   DoctorShiftConfig,
+  GlobalBranchDoctor,
   MedicalRecordEntry,
   ModuleKey,
   Patient,
@@ -139,6 +140,20 @@ import {
   type PatientNotificationRecord,
 } from './server/clinicalStore.ts';
 import { registerFeedbackRoutes } from './server/feedbackRoutes.ts';
+import {
+  fetchGlobalBranchDoctors,
+  fetchGlobalBranchSlotsAndAppointments,
+  registerGlobalRoutes,
+} from './server/globalRoutes.ts';
+import {
+  buildGlobalDoctorProfileAdapter,
+  derivePortalEmailSlug,
+  doesDoctorEmailMatch,
+  normalizeComparableDoctorName,
+  resolveDoctorPortalEmail,
+  resolveGlobalBranchDoctorByCredentials,
+  resolveHqDoctorByCredentials,
+} from './server/accountSync.ts';
 
 import {
   mergeByIdWithOraclePriority,
@@ -1622,31 +1637,37 @@ async function loadShiftStoreHydrated(): Promise<ShiftStoreData> {
 }
 
 async function syncDoctorShiftToOracle(shift: DoctorShiftConfig): Promise<void> {
+  if (shift.doctor_id >= 2001) return;
   try {
     const resp = await fetchOrdsJson<{ status?: string; message?: string }>('doctor-shifts', {
       method: 'POST',
       body: JSON.stringify(serializeDoctorShiftForOracle(shift)),
     });
     if (resp?.status === 'error') {
+      if (/ORA-02291|integrity constraint/i.test(resp.message || '')) return;
       throw new Error(resp.message || 'Oracle rejected doctor shift update');
     }
   } catch (err) {
     if (isMissingOracleEndpointError(err)) return;
+    if (err instanceof Error && /ORA-02291|integrity constraint/i.test(err.message)) return;
     throw err;
   }
 }
 
 async function syncShiftChangeRequestToOracle(reqItem: ShiftChangeRequest): Promise<void> {
+  if (reqItem.doctor_id >= 2001) return;
   try {
     const resp = await fetchOrdsJson<{ status?: string; message?: string }>('shift-change-requests', {
       method: 'POST',
       body: JSON.stringify(serializeShiftChangeRequestForOracle(reqItem)),
     });
     if (resp?.status === 'error') {
+      if (/ORA-02291|integrity constraint/i.test(resp.message || '')) return;
       throw new Error(resp.message || 'Oracle rejected shift change request');
     }
   } catch (err) {
     if (isMissingOracleEndpointError(err)) return;
+    if (err instanceof Error && /ORA-02291|integrity constraint/i.test(err.message)) return;
     throw err;
   }
 }
@@ -2089,31 +2110,65 @@ async function startServer() {
         failLogin(401, 'Invalid full name, email ID, or password.');
         return;
       }
-      let doctorId = managedMatch.doctor_id ?? null;
+      let doctorId = managedMatch.doctor_id ?? managedMatch.global_doctor_id ?? null;
+      let globalDoctorId = managedMatch.global_doctor_id ?? null;
       let departmentId: number | null = null;
       let departmentName: string | null = null;
       let specialization: string | null = null;
+      let branchId: number | null = managedMatch.branch_id ?? null;
+      let branchName: string | null = managedMatch.branch_name ?? null;
+      let currencyCode: string | null = managedMatch.currency_code ?? null;
+      let portalScope: 'HQ' | 'GLOBAL_BRANCH' | undefined = managedMatch.portal_scope;
+
       if (managedMatch.role === 'DOCTOR') {
         try {
-          const [doctors, departments] = await Promise.all([
-            fetchOrdsItems<Doctor>('doctors'),
-            fetchOrdsItems<Department>('departments/'),
+          const [doctors, globalDoctors, departments] = await Promise.all([
+            fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+            fetchGlobalBranchDoctors(ORDS_BASE_URL),
+            fetchOrdsItems<Department>('departments/').catch(() => [] as Department[]),
           ]);
           const doc =
-            (doctorId ? doctors.find((d) => d.doctor_id === doctorId) : undefined) ||
-            doctors.find((d) =>
-              doesLoginNameMatch(
-                managedMatch.full_name,
-                `Dr. ${d.first_name} ${d.last_name}`,
-                'DOCTOR',
-              ),
-            );
+            portalScope !== 'GLOBAL_BRANCH'
+              ? (doctorId ? doctors.find((d) => d.doctor_id === doctorId) : undefined) ||
+                doctors.find((d) =>
+                  doesLoginNameMatch(
+                    managedMatch.full_name,
+                    `Dr. ${d.first_name} ${d.last_name}`,
+                    'DOCTOR',
+                  ),
+                )
+              : undefined;
           if (doc) {
             doctorId = doc.doctor_id;
             departmentId = doc.department_id;
             specialization = doc.specialization ?? null;
             departmentName =
               departments.find((dp) => dp.department_id === doc.department_id)?.department_name ?? null;
+            portalScope = 'HQ';
+          } else {
+            const gdoc =
+              (globalDoctorId
+                ? globalDoctors.find((gd) => gd.global_doctor_id === globalDoctorId)
+                : undefined) ||
+              (doctorId
+                ? globalDoctors.find((gd) => gd.global_doctor_id === doctorId)
+                : undefined) ||
+              resolveGlobalBranchDoctorByCredentials({
+                emailInput,
+                fullNameInput: managedMatch.full_name,
+                globalDoctors,
+              });
+            if (gdoc) {
+              doctorId = gdoc.global_doctor_id;
+              globalDoctorId = gdoc.global_doctor_id;
+              departmentId = gdoc.global_dept_id;
+              departmentName = gdoc.department_name ?? null;
+              specialization = gdoc.specialization ?? null;
+              branchId = gdoc.branch_id;
+              branchName = gdoc.branch_name ?? null;
+              currencyCode = gdoc.currency_code ?? null;
+              portalScope = 'GLOBAL_BRANCH';
+            }
           }
         } catch {
           // Non-fatal
@@ -2129,16 +2184,21 @@ async function startServer() {
         roles: [managedMatch.role],
         permissions: computeEffectivePermissions(managedMatch.role, store.role_matrix),
         doctor_id: doctorId,
+        global_doctor_id: globalDoctorId,
         patient_id: managedMatch.patient_id ?? null,
         department_id: departmentId,
         department_name: departmentName,
         specialization,
+        branch_id: branchId,
+        branch_name: branchName,
+        currency_code: currencyCode,
+        portal_scope: portalScope,
         auth_mode: 'managed',
       });
       return;
     }
 
-    // 0C. Password overrides (Super Admin resets + Patient Forgot Password)
+    // 0C. Password overrides (Super Admin resets + Auto-provisioned + Patient Forgot Password)
     const pwOverrides = { ...readPatientPasswordOverrides(), ...store.password_overrides };
     if (pwOverrides[emailInput]) {
       if (!verifyPasswordScrypt(password, pwOverrides[emailInput])) {
@@ -2146,13 +2206,20 @@ async function startServer() {
         return;
       }
       try {
-        const [patients, users, doctors, departments] = await Promise.all([
+        const [patients, users, doctors, globalDoctors, departments] = await Promise.all([
           fetchOrdsItems<Patient>('patients').catch(() => [] as Patient[]),
           fetchOrdsItems<UserAccount>('users').catch(() => [] as UserAccount[]),
           fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+          fetchGlobalBranchDoctors(ORDS_BASE_URL),
           fetchOrdsItems<Department>('departments/').catch(() => [] as Department[]),
         ]);
-        const directory = buildUnifiedUsersDirectory(users, BRIDGE_ACCOUNTS, doctors);
+        const directory = buildUnifiedUsersDirectory(
+          users,
+          BRIDGE_ACCOUNTS,
+          doctors,
+          globalDoctors,
+          patients,
+        );
         const dirMatch = directory.find((u) => u.email.toLowerCase() === emailInput);
         const pat = patients.find((p) => (p.email || '').trim().toLowerCase() === emailInput);
         const resolvedRole: RoleName = dirMatch?.role || 'PATIENT';
@@ -2163,15 +2230,44 @@ async function startServer() {
           return;
         }
         let docId = dirMatch?.doctor_id ?? null;
+        let globalDocId = dirMatch?.global_doctor_id ?? null;
         let deptId: number | null = null;
         let deptName: string | null = null;
         let spec: string | null = null;
-        if (resolvedRole === 'DOCTOR' && docId) {
-          const d = doctors.find((item) => item.doctor_id === docId);
+        let branchId: number | null = dirMatch?.branch_id ?? null;
+        let branchName: string | null = dirMatch?.branch_name ?? null;
+        let currencyCode: string | null = dirMatch?.currency_code ?? null;
+        let portalScope: 'HQ' | 'GLOBAL_BRANCH' | undefined = dirMatch?.portal_scope;
+
+        if (resolvedRole === 'DOCTOR') {
+          const d = docId && portalScope !== 'GLOBAL_BRANCH' ? doctors.find((item) => item.doctor_id === docId) : undefined;
           if (d) {
             deptId = d.department_id;
             spec = d.specialization ?? null;
             deptName = departments.find((dp) => dp.department_id === d.department_id)?.department_name ?? null;
+            portalScope = 'HQ';
+          } else {
+            const gdoc =
+              (globalDocId
+                ? globalDoctors.find((gd) => gd.global_doctor_id === globalDocId)
+                : undefined) ||
+              (docId ? globalDoctors.find((gd) => gd.global_doctor_id === docId) : undefined) ||
+              resolveGlobalBranchDoctorByCredentials({
+                emailInput,
+                fullNameInput: resolvedName,
+                globalDoctors,
+              });
+            if (gdoc) {
+              docId = gdoc.global_doctor_id;
+              globalDocId = gdoc.global_doctor_id;
+              deptId = gdoc.global_dept_id;
+              deptName = gdoc.department_name ?? null;
+              spec = gdoc.specialization ?? null;
+              branchId = gdoc.branch_id;
+              branchName = gdoc.branch_name ?? null;
+              currencyCode = gdoc.currency_code ?? null;
+              portalScope = 'GLOBAL_BRANCH';
+            }
           }
         }
         finalizeAndRespond({
@@ -2184,9 +2280,14 @@ async function startServer() {
           permissions: [],
           patient_id: dirMatch?.patient_id ?? pat?.patient_id ?? null,
           doctor_id: docId,
+          global_doctor_id: globalDocId,
           department_id: deptId,
           department_name: deptName,
           specialization: spec,
+          branch_id: branchId,
+          branch_name: branchName,
+          currency_code: currencyCode,
+          portal_scope: portalScope,
           auth_mode: 'ords',
         });
         return;
@@ -2258,9 +2359,10 @@ async function startServer() {
 
         if (candidate.role === 'DOCTOR') {
           try {
-            const [doctors, departments] = await Promise.all([
-              fetchOrdsItems<Doctor>('doctors'),
-              fetchOrdsItems<Department>('departments/'),
+            const [doctors, globalDoctors, departments] = await Promise.all([
+              fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+              fetchGlobalBranchDoctors(ORDS_BASE_URL),
+              fetchOrdsItems<Department>('departments/').catch(() => [] as Department[]),
             ]);
             const byId = candidate.doctor_id
               ? doctors.find((d) => d.doctor_id === candidate.doctor_id)
@@ -2280,6 +2382,30 @@ async function startServer() {
               candidate.specialization = exactDoc.specialization ?? null;
               const dept = departments.find((d) => d.department_id === exactDoc.department_id);
               candidate.department_name = dept?.department_name ?? null;
+              candidate.portal_scope = 'HQ';
+            } else {
+              const gdoc =
+                resolveGlobalBranchDoctorByCredentials({
+                  emailInput,
+                  fullNameInput: candidate.full_name,
+                  globalDoctors,
+                }) ||
+                globalDoctors.find(
+                  (gd) =>
+                    normalizeComparableDoctorName(`${gd.first_name} ${gd.last_name}`) ===
+                    normalizeComparableDoctorName(candidate.full_name),
+                );
+              if (gdoc) {
+                candidate.doctor_id = gdoc.global_doctor_id;
+                candidate.global_doctor_id = gdoc.global_doctor_id;
+                candidate.department_id = gdoc.global_dept_id;
+                candidate.department_name = gdoc.department_name ?? null;
+                candidate.specialization = gdoc.specialization ?? null;
+                candidate.branch_id = gdoc.branch_id;
+                candidate.branch_name = gdoc.branch_name ?? null;
+                candidate.currency_code = gdoc.currency_code ?? null;
+                candidate.portal_scope = 'GLOBAL_BRANCH';
+              }
             }
           } catch {
             // Keep ORDS doctor_id if lookup temporarily fails
@@ -2338,7 +2464,7 @@ async function startServer() {
       }
     }
 
-    // 2. Fallback / Bridge identity resolution tied to real Oracle records
+    // 2. Registered HQ Doctor / Global Branch Doctor / Patient & Bridge fallback with on-demand ORDS sync
     let matched = BRIDGE_ACCOUNTS.find(
       (acct) =>
         (acct.email.toLowerCase() === emailInput || acct.username.toLowerCase() === emailInput) &&
@@ -2347,24 +2473,27 @@ async function startServer() {
     );
 
     let resolvedDoctor: Doctor | undefined;
+    let resolvedGlobalDoctor: GlobalBranchDoctor | undefined;
     let resolvedPatient: Patient | undefined;
 
     if (!matched && ordsUnavailableOrNotFound) {
       try {
-        const [doctors, patients] = await Promise.all([
-          fetchOrdsItems<Doctor>('doctors'),
-          fetchOrdsItems<Patient>('patients'),
+        const [ordsUsers, doctors, globalDoctors, patients] = await Promise.all([
+          fetchOrdsItems<UserAccount>('users').catch(() => [] as UserAccount[]),
+          fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+          fetchGlobalBranchDoctors(ORDS_BASE_URL),
+          fetchOrdsItems<Patient>('patients').catch(() => [] as Patient[]),
         ]);
+        const alreadyProvisionedInOrds = ordsUsers.some(
+          (u) => (u.email || '').trim().toLowerCase() === emailInput,
+        );
 
-        if (password === (process.env.DEMO_DOCTOR_PASSWORD || 'Doctor@123')) {
-          resolvedDoctor = doctors.find((d) => {
-            const docFull = `Dr. ${d.first_name} ${d.last_name}`;
-            const slug = `${d.first_name}.${d.last_name}`.toLowerCase().replace(/[^a-z0-9]+/g, '.');
-            const emailMatch =
-              emailInput === `${slug}@hospital.com` ||
-              emailInput === `${slug}.${d.doctor_id}@hospital.com` ||
-              (d.doctor_id === 2 && emailInput === 'priya@hospital.com');
-            return emailMatch && doesLoginNameMatch(fullNameInput, docFull, 'DOCTOR');
+        const defaultDoctorPw = process.env.DEMO_DOCTOR_PASSWORD || 'Doctor@123';
+        if (!alreadyProvisionedInOrds && password === defaultDoctorPw) {
+          resolvedDoctor = resolveHqDoctorByCredentials({
+            emailInput,
+            fullNameInput,
+            doctors,
           });
           if (resolvedDoctor) {
             matched = {
@@ -2376,10 +2505,55 @@ async function startServer() {
               role: 'DOCTOR',
               doctor_id: resolvedDoctor.doctor_id,
             };
+          } else {
+            resolvedGlobalDoctor = resolveGlobalBranchDoctorByCredentials({
+              emailInput,
+              fullNameInput,
+              globalDoctors,
+            });
+            if (resolvedGlobalDoctor) {
+              matched = {
+                user_id: 100000 + resolvedGlobalDoctor.global_doctor_id,
+                username: emailInput,
+                email: emailInput,
+                password,
+                full_name: `Dr. ${resolvedGlobalDoctor.first_name} ${resolvedGlobalDoctor.last_name}`,
+                role: 'DOCTOR',
+                doctor_id: resolvedGlobalDoctor.global_doctor_id,
+              };
+            }
+          }
+
+          // Auto-provision scrypt hash + best-effort Oracle GIRISH_USERS row on first verified login
+          if (matched) {
+            const latestStore = readRbacStore();
+            if (!latestStore.password_overrides[emailInput]) {
+              latestStore.password_overrides[emailInput] = hashPasswordScrypt(password);
+              latestStore.user_statuses[emailInput] = latestStore.user_statuses[emailInput] || 'ACTIVE';
+              writeRbacStore(latestStore);
+            }
+            const docSlug = resolvedDoctor
+              ? derivePortalEmailSlug(resolvedDoctor.first_name, resolvedDoctor.last_name)
+              : resolvedGlobalDoctor
+                ? derivePortalEmailSlug(resolvedGlobalDoctor.first_name, resolvedGlobalDoctor.last_name)
+                : 'doctor';
+            const docNumId = resolvedDoctor?.doctor_id ?? resolvedGlobalDoctor?.global_doctor_id ?? 0;
+            void fetchOrdsJson('users', {
+              method: 'POST',
+              body: JSON.stringify({
+                username: `${docSlug}.${docNumId}`,
+                email: emailInput,
+                full_name: matched.full_name,
+                password,
+                role_name: 'DOCTOR',
+                ...(resolvedDoctor ? { doctor_id: resolvedDoctor.doctor_id } : {}),
+              }),
+            }).catch(() => null);
           }
         }
 
-        if (!matched && password === (process.env.DEMO_PATIENT_PASSWORD || 'Patient@123')) {
+        const defaultPatientPw = process.env.DEMO_PATIENT_PASSWORD || 'Patient@123';
+        if (!alreadyProvisionedInOrds && !matched && password === defaultPatientPw) {
           resolvedPatient = patients.find((p) => {
             const pEmail = (p.email || '').trim().toLowerCase();
             const pName = `${p.first_name} ${p.last_name}`;
@@ -2395,6 +2569,27 @@ async function startServer() {
               role: 'PATIENT',
               patient_id: resolvedPatient.patient_id,
             };
+            const latestStore = readRbacStore();
+            if (!latestStore.password_overrides[emailInput]) {
+              latestStore.password_overrides[emailInput] = hashPasswordScrypt(password);
+              latestStore.user_statuses[emailInput] = latestStore.user_statuses[emailInput] || 'ACTIVE';
+              writeRbacStore(latestStore);
+            }
+            const patSlug = derivePortalEmailSlug(
+              resolvedPatient.first_name,
+              resolvedPatient.last_name,
+            );
+            void fetchOrdsJson('users', {
+              method: 'POST',
+              body: JSON.stringify({
+                username: `${patSlug}.${resolvedPatient.patient_id}`,
+                email: emailInput,
+                full_name: matched.full_name,
+                password,
+                role_name: 'PATIENT',
+                phone_number: resolvedPatient.phone_number || undefined,
+              }),
+            }).catch(() => null);
           }
         }
       } catch {
@@ -2408,17 +2603,26 @@ async function startServer() {
     }
 
     let doctorId: number | null = matched.doctor_id ?? null;
+    let globalDoctorId: number | null = resolvedGlobalDoctor?.global_doctor_id ?? null;
     let patientId: number | null = matched.patient_id ?? null;
-    let departmentId: number | null = null;
-    let departmentName: string | null = null;
-    let specialization: string | null = null;
+    let departmentId: number | null = resolvedGlobalDoctor?.global_dept_id ?? null;
+    let departmentName: string | null = resolvedGlobalDoctor?.department_name ?? null;
+    let specialization: string | null = resolvedGlobalDoctor?.specialization ?? null;
+    let branchId: number | null = resolvedGlobalDoctor?.branch_id ?? null;
+    let branchName: string | null = resolvedGlobalDoctor?.branch_name ?? null;
+    let currencyCode: string | null = resolvedGlobalDoctor?.currency_code ?? null;
+    let portalScope: 'HQ' | 'GLOBAL_BRANCH' | undefined = resolvedGlobalDoctor
+      ? 'GLOBAL_BRANCH'
+      : matched.role === 'DOCTOR'
+        ? 'HQ'
+        : undefined;
     let fullName = matched.full_name;
 
     try {
-      if (matched.role === 'DOCTOR') {
+      if (matched.role === 'DOCTOR' && !resolvedGlobalDoctor) {
         const [doctors, departments] = await Promise.all([
-          fetchOrdsItems<Doctor>('doctors'),
-          fetchOrdsItems<Department>('departments/'),
+          fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+          fetchOrdsItems<Department>('departments/').catch(() => [] as Department[]),
         ]);
         const doc =
           resolvedDoctor ||
@@ -2433,6 +2637,7 @@ async function startServer() {
           fullName = `Dr. ${doc.first_name} ${doc.last_name}`;
           const dept = departments.find((d) => d.department_id === doc.department_id);
           departmentName = dept?.department_name ?? null;
+          portalScope = 'HQ';
         }
       } else if (matched.role === 'PATIENT') {
         const patients = await fetchOrdsItems<Patient>('patients');
@@ -2458,11 +2663,16 @@ async function startServer() {
       roles: [matched.role],
       permissions: computeEffectivePermissions(matched.role, store.role_matrix),
       doctor_id: doctorId,
+      global_doctor_id: globalDoctorId,
       patient_id: patientId,
       department_id: departmentId,
       department_name: departmentName,
       specialization,
-      auth_mode: 'bridge',
+      branch_id: branchId,
+      branch_name: branchName,
+      currency_code: currencyCode,
+      portal_scope: portalScope,
+      auth_mode: resolvedDoctor || resolvedGlobalDoctor || resolvedPatient ? 'ords' : 'bridge',
     };
 
     if (user.role === 'ADMIN' && !isSingleAdminUser(user)) {
@@ -2817,10 +3027,70 @@ async function startServer() {
         }
       } else if (user.role === 'DOCTOR') {
         doctorProfile = doctors.find((d) => d.doctor_id === user.doctor_id) || null;
+        let globalBranchDoc: GlobalBranchDoctor | undefined;
+        if (!doctorProfile && user.doctor_id) {
+          const globalDocs = await fetchGlobalBranchDoctors(ORDS_BASE_URL);
+          globalBranchDoc = globalDocs.find((gd) => gd.global_doctor_id === user.doctor_id);
+          if (globalBranchDoc) {
+            doctorProfile = buildGlobalDoctorProfileAdapter(globalBranchDoc);
+          }
+        }
+
         doctorTemplates = templates.filter((t) => t.doctor_id === user.doctor_id);
         scopedSlots = enrichedSlots.filter((s) => s.doctor_id === user.doctor_id);
-        doctorAllSlots = scopedSlots;
         scopedAppointments = enrichedAppointments.filter((a) => a.doctor_id === user.doctor_id);
+
+        if (globalBranchDoc) {
+          const globalData = await fetchGlobalBranchSlotsAndAppointments(
+            ORDS_BASE_URL,
+            globalBranchDoc.branch_id,
+          );
+          const matchingGlobalSlots: Slot[] = globalData.slots
+            .filter((s) => Number(s.doctor_id) === globalBranchDoc!.global_doctor_id)
+            .map((s) => ({
+              slot_id: s.slot_id,
+              doctor_id: s.doctor_id,
+              slot_date: s.slot_date,
+              start_time: s.start_time,
+              end_time: s.end_time,
+              max_patients_per_slot: s.max_patients_per_slot,
+              booked_patients: s.booked_patients,
+              status: s.status,
+              doctor_name: s.doctor_name,
+              department_id: s.department_id,
+              department_name: s.department_name,
+            }));
+          const matchingGlobalAppts: Appointment[] = globalData.appointments
+            .filter((a) => Number(a.doctor_id) === globalBranchDoc!.global_doctor_id)
+            .map((a) => ({
+              appointment_id: a.appointment_id,
+              appointment_ref: a.appointment_ref,
+              patient_id: a.patient_id,
+              patient_name: a.patient_name,
+              slot_id: a.slot_id,
+              status: a.status,
+              hold_expires_at: a.hold_expires_at ?? null,
+              created_on: a.created_on,
+              booking_source: (a.booking_source === 'WALK_IN' ? 'WALK_IN' : 'ONLINE') as 'ONLINE' | 'WALK_IN',
+              consultation_mode: a.consultation_mode,
+              slot_date: a.slot_date,
+              start_time: a.start_time,
+              end_time: a.end_time,
+              doctor_id: a.doctor_id,
+              doctor_name: a.doctor_name,
+              department_id: a.department_id,
+              department_name: a.department_name,
+              consultation_fee: globalBranchDoc!.local_consultation_fee,
+            }));
+          if (matchingGlobalSlots.length > 0) {
+            scopedSlots = matchingGlobalSlots;
+          }
+          if (matchingGlobalAppts.length > 0) {
+            scopedAppointments = matchingGlobalAppts;
+          }
+        }
+
+        doctorAllSlots = scopedSlots;
         const bookedPatientIds = new Set(scopedAppointments.map((a) => a.patient_id));
         scopedPatientCount = bookedPatientIds.size;
         const apptIds = new Set(scopedAppointments.map((a) => a.appointment_id));
@@ -3437,8 +3707,9 @@ async function startServer() {
   app.get('/api/doctor/shifts', requireAuth, async (req, res) => {
     const user = (req as Request & { authUser: AuthUser }).authUser;
     try {
-      const [doctors, templates, store] = await Promise.all([
-        fetchOrdsItems<Doctor>('doctors'),
+      const [doctors, globalDoctors, templates, store] = await Promise.all([
+        fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+        fetchGlobalBranchDoctors(ORDS_BASE_URL),
         fetchSlotTemplatesSafe(),
         loadShiftStoreHydrated(),
       ]);
@@ -3449,12 +3720,15 @@ async function startServer() {
           return;
         }
         const doc = doctors.find((d) => d.doctor_id === user.doctor_id);
-        const shift = resolveDoctorShift(
-          user.doctor_id,
-          templates,
-          doc ? `Dr. ${doc.first_name} ${doc.last_name}` : user.full_name,
-          store,
-        );
+        const gdoc = !doc
+          ? globalDoctors.find((gd) => gd.global_doctor_id === user.doctor_id)
+          : undefined;
+        const docDisplayName = doc
+          ? `Dr. ${doc.first_name} ${doc.last_name}`
+          : gdoc
+            ? `Dr. ${gdoc.first_name} ${gdoc.last_name}`
+            : user.full_name;
+        const shift = resolveDoctorShift(user.doctor_id, templates, docDisplayName, store);
         const requests = store.change_requests.filter((r) => r.doctor_id === user.doctor_id);
         res.json({ status: 'success', shift, shifts: [shift], change_requests: requests });
         return;
@@ -4317,11 +4591,19 @@ async function startServer() {
   // ============================================================================
 
   async function loadUnifiedDirectory() {
-    const [ordsUsers, doctors] = await Promise.all([
+    const [ordsUsers, doctors, globalDoctors, patients] = await Promise.all([
       fetchOrdsItems<UserAccount>('users').catch(() => [] as UserAccount[]),
       fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+      fetchGlobalBranchDoctors(ORDS_BASE_URL),
+      fetchOrdsItems<Patient>('patients').catch(() => [] as Patient[]),
     ]);
-    return buildUnifiedUsersDirectory(ordsUsers, BRIDGE_ACCOUNTS, doctors);
+    return buildUnifiedUsersDirectory(
+      ordsUsers,
+      BRIDGE_ACCOUNTS,
+      doctors,
+      globalDoctors,
+      patients,
+    );
   }
 
   app.get('/api/rbac/overview', requireAuth, async (req, res) => {
@@ -4405,6 +4687,149 @@ async function startServer() {
       res.status(502).json({
         status: 'error',
         message: err instanceof Error ? err.message : 'Unable to load users directory',
+      });
+    }
+  });
+
+  app.post('/api/rbac/sync-accounts', requireAuth, async (req, res) => {
+    const actor = (req as Request & { authUser: AuthUser }).authUser;
+    if (!requirePermission(actor, res, 'USERS:UPDATE', 'Sync Registered Accounts to ORDS')) return;
+
+    try {
+      const [ordsUsers, doctors, globalDoctors, patients] = await Promise.all([
+        fetchOrdsItems<UserAccount>('users').catch(() => [] as UserAccount[]),
+        fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+        fetchGlobalBranchDoctors(ORDS_BASE_URL),
+        fetchOrdsItems<Patient>('patients').catch(() => [] as Patient[]),
+      ]);
+
+      const directory = buildUnifiedUsersDirectory(
+        ordsUsers,
+        BRIDGE_ACCOUNTS,
+        doctors,
+        globalDoctors,
+        patients,
+      );
+      const existingOrdsEmails = new Set(
+        ordsUsers.map((u) => (u.email || '').trim().toLowerCase()).filter(Boolean),
+      );
+      const store = readRbacStore();
+      const defaultDocPw = process.env.DEMO_DOCTOR_PASSWORD || 'Doctor@123';
+      const defaultPatPw = process.env.DEMO_PATIENT_PASSWORD || 'Patient@123';
+
+      let provisionedCredentials = 0;
+      let syncedOrds = 0;
+      let alreadyInOrds = 0;
+      let missingEmailPatients = 0;
+      const toSyncOrds: Array<{
+        cleanEmail: string;
+        username: string;
+        full_name: string;
+        password: string;
+        role: 'DOCTOR' | 'PATIENT';
+        phone_number?: string;
+        doctor_id?: number;
+      }> = [];
+
+      for (const rec of directory) {
+        if (rec.role === 'PATIENT' && rec.needs_email) {
+          missingEmailPatients += 1;
+          continue;
+        }
+        if (rec.role !== 'DOCTOR' && rec.role !== 'PATIENT') continue;
+        const cleanEmail = rec.email.trim().toLowerCase();
+        if (!cleanEmail) continue;
+
+        const defaultPw = rec.role === 'DOCTOR' ? defaultDocPw : defaultPatPw;
+        const hasLocalHash =
+          Boolean(store.password_overrides[cleanEmail]) ||
+          store.managed_users.some((m) => m.email.toLowerCase() === cleanEmail);
+
+        if (!hasLocalHash) {
+          store.password_overrides[cleanEmail] = hashPasswordScrypt(defaultPw);
+          provisionedCredentials += 1;
+        }
+        if (!store.user_statuses[cleanEmail]) {
+          store.user_statuses[cleanEmail] = 'ACTIVE';
+        }
+
+        if (existingOrdsEmails.has(cleanEmail)) {
+          alreadyInOrds += 1;
+          continue;
+        }
+
+        const isHqDoctor = rec.role === 'DOCTOR' && rec.portal_scope !== 'GLOBAL_BRANCH' && Boolean(rec.doctor_id);
+        toSyncOrds.push({
+          cleanEmail,
+          username: rec.username || `${cleanEmail.split('@')[0]}.${rec.user_id}`,
+          full_name: rec.full_name,
+          password: defaultPw,
+          role: rec.role,
+          ...(rec.phone_number ? { phone_number: rec.phone_number } : {}),
+          ...(isHqDoctor && rec.doctor_id ? { doctor_id: rec.doctor_id } : {}),
+        });
+      }
+
+      // Persist scrypt hashes cleanly before issuing async ORDS requests
+      writeRbacStore(store);
+
+      const BATCH_SIZE = 5;
+      for (let idx = 0; idx < toSyncOrds.length; idx += BATCH_SIZE) {
+        const chunk = toSyncOrds.slice(idx, idx + BATCH_SIZE);
+        const results = await Promise.all(
+          chunk.map((item) =>
+            fetchOrdsJson<{ status?: string }>('users', {
+              method: 'POST',
+              body: JSON.stringify({
+                username: item.username,
+                email: item.cleanEmail,
+                full_name: item.full_name,
+                password: item.password,
+                role_name: item.role,
+                ...(item.phone_number ? { phone_number: item.phone_number } : {}),
+                ...(item.doctor_id ? { doctor_id: item.doctor_id } : {}),
+              }),
+            })
+              .then((res) => (res && String(res.status || '').toLowerCase() !== 'error' ? item.cleanEmail : null))
+              .catch(() => null),
+          ),
+        );
+        for (const emailOk of results) {
+          if (emailOk) {
+            syncedOrds += 1;
+            existingOrdsEmails.add(emailOk);
+          }
+        }
+      }
+
+      recordRbacAuditLog({
+        actor_user_id: actor.user_id,
+        actor_name: actor.full_name,
+        actor_email: actor.email,
+        actor_role: actor.role,
+        target_label: 'Registered Doctors & Patients',
+        action: 'ACCOUNTS_SYNCED_TO_ORDS',
+        category: 'USER',
+        new_value: `${syncedOrds} ORDS synced · ${provisionedCredentials} credentials provisioned`,
+        details: `${actor.full_name} synchronized registered doctors & patients to ORDS (${syncedOrds} new ORDS users, ${provisionedCredentials} login credentials provisioned, ${missingEmailPatients} patient(s) without email).`,
+        severity: 'info',
+      });
+
+      res.json({
+        status: 'success',
+        message: `Synchronized ${syncedOrds} ORDS user(s) and provisioned ${provisionedCredentials} portal login(s).`,
+        summary: {
+          provisioned_credentials: provisionedCredentials,
+          synced_ords: syncedOrds,
+          already_in_ords: alreadyInOrds,
+          missing_email_patients: missingEmailPatients,
+          total_directory_accounts: directory.length,
+        },
+      });
+    } catch (err) {
+      res.status(502).json({
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Unable to synchronize accounts with ORDS',
       });
     }
   });
@@ -4860,6 +5285,13 @@ async function startServer() {
     const target = findManagedUserRecord(directory, req.params.userKey);
     if (!target) {
       res.status(404).json({ status: 'error', message: 'User account not found.' });
+      return;
+    }
+    if (!target.email || target.needs_email) {
+      res.status(400).json({
+        status: 'error',
+        message: 'This patient has no email ID on file. Add an email address in the Patients directory first.',
+      });
       return;
     }
 
@@ -6380,6 +6812,28 @@ async function startServer() {
       outgoingBody = cleanDoctorBody;
     }
 
+    const isPatientMutation =
+      (subPath === 'patients' && method === 'POST') ||
+      (/^patients\/\d+$/.test(subPath) && method === 'PUT');
+    const patientInitialPassword = isPatientMutation
+      ? String(outgoingBody.initial_password || '').trim()
+      : '';
+    if (isPatientMutation) {
+      if (patientInitialPassword) {
+        const pwStore = readRbacStore();
+        const minLen = Math.max(6, Number(pwStore.security_settings.min_password_length || 6));
+        if (patientInitialPassword.length < minLen) {
+          res.status(400).json({
+            status: 'error',
+            message: `Patient portal password must be at least ${minLen} characters.`,
+          });
+          return;
+        }
+      }
+      const { initial_password: _pip, ...cleanPatientBody } = outgoingBody;
+      outgoingBody = cleanPatientBody;
+    }
+
     let pendingBookingInfo: {
       patient_id: number;
       slot_id: number;
@@ -7331,10 +7785,40 @@ async function startServer() {
       }
 
       // Persist patient city & locality and auto-provision GIRISH_USERS portal login
-      if (upstream.ok && /^patients\/\d+$/.test(subPath) && method === 'PUT' && pendingPatientRegion) {
+      if (upstream.ok && /^patients\/\d+$/.test(subPath) && method === 'PUT') {
         const updatedId = Number(subPath.split('/')[1]);
-        if (updatedId > 0) {
+        if (updatedId > 0 && pendingPatientRegion) {
           savePatientRegion(updatedId, pendingPatientRegion.city, pendingPatientRegion.locality);
+        }
+        const updatedEmail = String(outgoingBody.email || '').trim().toLowerCase();
+        if (updatedEmail) {
+          const pwToUse =
+            patientInitialPassword || process.env.DEMO_PATIENT_PASSWORD || 'Patient@123';
+          const patStore = readRbacStore();
+          if (patientInitialPassword || !patStore.password_overrides[updatedEmail]) {
+            patStore.password_overrides[updatedEmail] = hashPasswordScrypt(pwToUse);
+            patStore.user_statuses[updatedEmail] = patStore.user_statuses[updatedEmail] || 'ACTIVE';
+            writeRbacStore(patStore);
+          }
+          const existingUsers = await fetchOrdsItems<UserAccount>('users').catch(
+            () => [] as UserAccount[],
+          );
+          if (!existingUsers.some((u) => (u.email || '').toLowerCase() === updatedEmail)) {
+            const fn = String(outgoingBody.first_name || '').trim();
+            const ln = String(outgoingBody.last_name || '').trim();
+            const slug = derivePortalEmailSlug(fn || 'patient', ln || String(updatedId));
+            await fetchOrdsJson('users', {
+              method: 'POST',
+              body: JSON.stringify({
+                username: `${slug}.${updatedId}`,
+                email: updatedEmail,
+                full_name: `${fn} ${ln}`.trim() || updatedEmail,
+                password: pwToUse,
+                role_name: 'PATIENT',
+                phone_number: String(outgoingBody.phone_number || '').trim() || undefined,
+              }),
+            }).catch(() => null);
+          }
         }
       }
 
@@ -7372,25 +7856,28 @@ async function startServer() {
               );
             }
 
-            if (
-              createdPat &&
-              patEmail &&
-              fn &&
-              ln &&
-              !existingUsers.some((u) => (u.email || '').toLowerCase() === patEmail)
-            ) {
-              const slug = `${fn}.${ln}`.toLowerCase().replace(/[^a-z0-9]+/g, '.');
-              await fetchOrdsJson('users', {
-                method: 'POST',
-                body: JSON.stringify({
-                  username: `${slug}.${createdPat.patient_id}`,
-                  email: patEmail,
-                  full_name: `${fn} ${ln}`,
-                  password: process.env.DEMO_PATIENT_PASSWORD || 'Patient@123',
-                  role_name: 'PATIENT',
-                  phone_number: patPhone || undefined,
-                }),
-              }).catch(() => null);
+            if (createdPat && patEmail && fn && ln) {
+              const patPw =
+                patientInitialPassword || process.env.DEMO_PATIENT_PASSWORD || 'Patient@123';
+              const patStore = readRbacStore();
+              patStore.password_overrides[patEmail] = hashPasswordScrypt(patPw);
+              patStore.user_statuses[patEmail] = 'ACTIVE';
+              writeRbacStore(patStore);
+
+              if (!existingUsers.some((u) => (u.email || '').toLowerCase() === patEmail)) {
+                const slug = derivePortalEmailSlug(fn, ln);
+                await fetchOrdsJson('users', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    username: `${slug}.${createdPat.patient_id}`,
+                    email: patEmail,
+                    full_name: `${fn} ${ln}`,
+                    password: patPw,
+                    role_name: 'PATIENT',
+                    phone_number: patPhone || undefined,
+                  }),
+                }).catch(() => null);
+              }
             }
 
             recordRbacAuditLog({
@@ -7408,6 +7895,15 @@ async function startServer() {
               details: `${user.full_name} (${user.role}) registered patient ${fn} ${ln}${createdPat ? ` (ID #${createdPat.patient_id})` : ''}${pendingPatientRegion ? ` in ${pendingPatientRegion.city}, ${pendingPatientRegion.locality}` : ''}.`,
               severity: 'info',
             });
+
+            if (createdPat) {
+              res.status(upstream.status).json({
+                ...parsedBody,
+                patient_id: createdPat.patient_id,
+                login_email: patEmail || null,
+              });
+              return;
+            }
           }
         } catch {
           // Non-fatal: fallback login still matches GIRISH_PATIENTS
@@ -7580,6 +8076,10 @@ async function startServer() {
     fetchOrdsJson,
     fetchOrdsItems,
     isAdmin: isHospitalAdminOrSuper,
+  });
+  registerGlobalRoutes(app, {
+    requireAuth,
+    ordsBaseUrl: ORDS_BASE_URL,
   });
 
   if (process.env.NODE_ENV !== 'production') {

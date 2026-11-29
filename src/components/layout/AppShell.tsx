@@ -12,7 +12,9 @@ import {
   CreditCard,
   FileSearch,
   FileText,
+  Globe2,
   History,
+  Hospital,
   KeyRound,
   LayoutDashboard,
   ListOrdered,
@@ -63,6 +65,8 @@ const ROUTE_ICONS: Record<RouteKey, React.ComponentType<{ className?: string }>>
   'security-settings': Lock,
   'error-logs': AlertTriangle,
   'review-moderation': Star,
+  'global-network': Globe2,
+  'global-management': Hospital,
   profile: UserCheck,
 };
 

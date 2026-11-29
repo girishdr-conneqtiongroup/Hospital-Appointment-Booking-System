@@ -23,7 +23,7 @@ export function BackendToggle({
   const { notify } = useToast();
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
   const [mode, setMode] = useState<BackendMode>(() => getSelectedBackendMode());
-  const [oicConfigured, setOicConfigured] = useState(true);
+  const [oicConfigured, setOicConfigured] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -37,7 +37,9 @@ export function BackendToggle({
         } catch {
           stored = null;
         }
-        const resolved = stored || res.mode;
+        const resolved = res.oic_configured
+          ? stored || res.mode
+          : res.effective_mode || 'ORDS';
         setMode(resolved);
         setSelectedBackendMode(resolved);
       })
@@ -55,7 +57,7 @@ export function BackendToggle({
     }
     if (!configured) {
       return {
-        text: `${active} mode selected. Add OIC credentials in .env locally to execute writes via OIC (using ORDS fallback meanwhile).`,
+        text: `${active} mode requires OIC credentials in .env locally — routing all calls through Oracle ORDS meanwhile.`,
         tone: 'info',
       };
     }
@@ -73,13 +75,14 @@ export function BackendToggle({
   const choose = async (next: BackendMode) => {
     if (next === mode || busy) return;
     const prevMode = mode;
-    setMode(next);
-    setSelectedBackendMode(next);
+    const optimisticMode = !oicConfigured && next !== 'ORDS' ? 'ORDS' : next;
+    setMode(optimisticMode);
+    setSelectedBackendMode(optimisticMode);
 
     if (!isAdmin) {
       const msg = describeMode(next, oicConfigured);
       notify(msg.text, msg.tone);
-      onChanged?.(next);
+      onChanged?.(optimisticMode);
       return;
     }
 
@@ -87,11 +90,14 @@ export function BackendToggle({
     try {
       const res = await apiClient.setBackendMode({ mode: next });
       setOicConfigured(res.oic_configured);
-      setMode(res.mode);
-      setSelectedBackendMode(res.mode);
-      const msg = describeMode(res.mode, res.oic_configured);
+      const activeMode = res.oic_configured
+        ? res.mode
+        : res.effective_mode || 'ORDS';
+      setMode(activeMode);
+      setSelectedBackendMode(activeMode);
+      const msg = describeMode(next, res.oic_configured);
       notify(msg.text, msg.tone);
-      onChanged?.(res.mode);
+      onChanged?.(activeMode);
     } catch (err) {
       setMode(prevMode);
       setSelectedBackendMode(prevMode);

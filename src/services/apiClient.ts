@@ -59,9 +59,9 @@ export interface ServedByTelemetry {
 let currentBackendMode: BackendMode = (() => {
   try {
     const stored = window.localStorage.getItem(BACKEND_MODE_STORAGE_KEY);
-    return parseBackendMode(stored) || 'HYBRID';
+    return parseBackendMode(stored) || 'ORDS';
   } catch {
-    return 'HYBRID';
+    return 'ORDS';
   }
 })();
 
@@ -73,7 +73,7 @@ export function getSelectedBackendMode(): BackendMode {
 }
 
 export function setSelectedBackendMode(mode: BackendMode): void {
-  const normalized = parseBackendMode(mode) || 'HYBRID';
+  const normalized = parseBackendMode(mode) || 'ORDS';
   currentBackendMode = normalized;
   try {
     window.localStorage.setItem(BACKEND_MODE_STORAGE_KEY, normalized);
@@ -513,13 +513,19 @@ export const apiClient = {
     const qs = params.toString();
     return fetchCollection<Patient>(qs ? `patients?${qs}` : 'patients');
   },
-  createPatient: (payload: Omit<RegisterPatientInput, 'password'>) =>
-    requestJson<OrdsActionResponse>('/api/ords/patients', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updatePatient: (id: number, payload: Omit<RegisterPatientInput, 'password'>) =>
-    requestJson<OrdsActionResponse>(`/api/ords/patients/${id}`, {
+  createPatient: (payload: Omit<RegisterPatientInput, 'password'> & { initial_password?: string }) =>
+    requestJson<OrdsActionResponse & { patient_id?: number; login_email?: string | null }>(
+      '/api/ords/patients',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  updatePatient: (
+    id: number,
+    payload: Omit<RegisterPatientInput, 'password'> & { initial_password?: string },
+  ) =>
+    requestJson<OrdsActionResponse & { login_email?: string | null }>(`/api/ords/patients/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
@@ -779,6 +785,21 @@ export const apiClient = {
       `/api/rbac/users/${encodeURIComponent(userKey)}/reset-password`,
       { method: 'POST', body: JSON.stringify({ new_password: newPassword }) },
     ),
+  syncRegisteredAccounts: () =>
+    requestJson<{
+      status: string;
+      message: string;
+      summary: {
+        provisioned_credentials: number;
+        synced_ords: number;
+        already_in_ords: number;
+        missing_email_patients: number;
+        total_directory_accounts: number;
+      };
+    }>('/api/rbac/sync-accounts', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   getRbacRoles: () =>
     requestJson<{
       status: string;

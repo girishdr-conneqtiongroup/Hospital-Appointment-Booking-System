@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Bell,
   Building2,
   Calendar,
@@ -8,8 +9,11 @@ import {
   CheckCheck,
   Clock,
   CreditCard,
+  Globe2,
   HeartPulse,
+  Hospital,
   ListOrdered,
+  MapPin,
   Phone,
   RefreshCw,
   Stethoscope,
@@ -19,12 +23,16 @@ import type {
   Appointment,
   AuthUser,
   DashboardSummaryResponse,
+  GlobalNetworkPayload,
+  GlobalPatientProfile,
   PortalNotification,
   RouteKey,
 } from '../../types/opd';
 import { apiClient } from '../../services/apiClient';
+import { globalApi } from '../../services/globalApi';
 import { useToast } from '../../context/ToastContext';
 import { canAccessRoute, hasModulePermission } from '../../utils/permissions';
+import { GLOBAL_HERO_IMAGE, getCountryVisual } from '../../utils/globalBranchMedia';
 import {
   canCancelAppointment,
   canConfirmHeldAppointment,
@@ -72,10 +80,27 @@ export function PatientDashboard({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyApptId, setBusyApptId] = useState<number | null>(null);
   const autoSweptRef = useRef<Set<number>>(new Set());
+  const [globalNetwork, setGlobalNetwork] = useState<GlobalNetworkPayload | null>(null);
+  const [globalProfile, setGlobalProfile] = useState<GlobalPatientProfile | null>(null);
 
   const patientDisplayName = patient_profile
     ? `${patient_profile.first_name} ${patient_profile.last_name}`
     : user.full_name;
+
+  useEffect(() => {
+    Promise.all([
+      globalApi.getNetwork().catch(() => null),
+      user.patient_id
+        ? globalApi.getPatientProfiles().catch(() => [])
+        : Promise.resolve([]),
+    ]).then(([net, profiles]) => {
+      if (net) setGlobalNetwork(net);
+      if (user.patient_id && Array.isArray(profiles)) {
+        const match = profiles.find((p) => p.patient_id === user.patient_id) || null;
+        setGlobalProfile(match);
+      }
+    });
+  }, [user.patient_id]);
 
   useEffect(() => {
     if (!data.recent_appointments.some((a) => a.status === 'HELD')) return;
@@ -246,6 +271,109 @@ export function PatientDashboard({
           </div>
         )}
       </div>
+
+      {/* Global Hospitals & Preferred Home Branch Showcase */}
+      {globalNetwork && globalNetwork.branches.length > 0 && (() => {
+        const homeBranch =
+          globalNetwork.branches.find((b) => b.branch_id === globalProfile?.home_branch_id) ||
+          globalNetwork.branches.find((b) => b.is_headquarters === 'Y') ||
+          globalNetwork.branches[0];
+        const homeVisual = getCountryVisual(homeBranch?.country_code);
+        return (
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_4px_20px_-6px_rgba(15,23,42,0.08)]">
+            <div className="grid grid-cols-1 lg:grid-cols-12">
+              <div className="relative min-h-[180px] bg-teal-950 lg:col-span-5">
+                <img
+                  src={homeBranch ? homeVisual.src : GLOBAL_HERO_IMAGE}
+                  alt={homeBranch?.branch_name || 'CarePulse Global Hospitals'}
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 h-full w-full object-cover object-center opacity-85"
+                />
+                <div
+                  className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent"
+                  aria-hidden="true"
+                />
+                <div className="relative z-10 flex h-full flex-col justify-end p-5 text-white">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-teal-200">
+                    <MapPin className="h-3.5 w-3.5 text-teal-300" aria-hidden="true" />
+                    <span>
+                      {globalProfile?.home_branch_id ? 'Preferred Home Branch' : 'Featured Flagship Center'}
+                    </span>
+                  </span>
+                  <h3 className="mt-1 text-lg font-bold tracking-tight text-white">
+                    {homeBranch?.branch_name}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-teal-50/90">
+                    {homeBranch?.city}, {homeBranch?.country_name} ·{' '}
+                    {homeBranch?.currency_code}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between p-5 lg:col-span-7">
+                <div>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-teal-700">
+                        <Globe2 className="h-4 w-4" aria-hidden="true" />
+                        <span>Global Hospital Network</span>
+                      </div>
+                      <h3 className="mt-1 text-base font-bold text-slate-900 sm:text-lg">
+                        Book care across {globalNetwork.countries.length} countries &amp;{' '}
+                        {globalNetwork.branches.length} branches
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-600">
+                        Browse branch-specific specialists, view fees in local currency, and choose your preferred home hospital.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('global-network')}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-teal-800"
+                    >
+                      <Hospital className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Explore Global Hospitals</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                    {globalNetwork.countries.slice(0, 5).map((country) => {
+                      const vis = getCountryVisual(country.country_code);
+                      const count = globalNetwork.branches.filter(
+                        (b) => b.country_id === country.country_id && b.is_active === 'Y',
+                      ).length;
+                      return (
+                        <button
+                          key={country.country_id}
+                          type="button"
+                          onClick={() => onNavigate('global-network')}
+                          className="group overflow-hidden rounded-lg border border-slate-200 bg-slate-50/50 text-left transition-colors hover:border-teal-400 hover:bg-white"
+                        >
+                          <img
+                            src={vis.src}
+                            alt={vis.alt}
+                            referrerPolicy="no-referrer"
+                            className="h-14 w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                          />
+                          <div className="p-2">
+                            <p className="truncate text-xs font-semibold text-slate-900">
+                              {country.country_name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 tabular-nums">
+                              {count} {count === 1 ? 'branch' : 'branches'}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Prescription Notifications */}
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">

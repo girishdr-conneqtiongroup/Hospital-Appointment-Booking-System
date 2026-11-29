@@ -50,6 +50,8 @@ import { LogsPage } from './pages/modules/LogsPage';
 import { ProfilePage } from './pages/modules/ProfilePage';
 import { AnalyticsPage } from './pages/modules/AnalyticsPage';
 import { ReviewModerationPage } from './pages/modules/ReviewModerationPage';
+import { GlobalNetworkPage } from './pages/modules/GlobalNetworkPage';
+import { GlobalManagementPage } from './pages/modules/GlobalManagementPage';
 import { DoctorShiftModal } from './components/modals/DoctorShiftModal';
 import { DoctorOutcomePromptModal } from './components/modals/DoctorOutcomePromptModal';
 
@@ -78,6 +80,8 @@ const VALID_ROUTES: RouteKey[] = [
   'audit-logs',
   'error-logs',
   'review-moderation',
+  'global-network',
+  'global-management',
   'profile',
 ];
 
@@ -616,6 +620,10 @@ function PortalContent() {
         return <LogsPage key="error-logs" mode="error" />;
       case 'review-moderation':
         return <ReviewModerationPage />;
+      case 'global-network':
+        return <GlobalNetworkPage onNavigate={navigate} />;
+      case 'global-management':
+        return <GlobalManagementPage onNavigate={navigate} />;
       case 'profile':
         return <ProfilePage />;
     }

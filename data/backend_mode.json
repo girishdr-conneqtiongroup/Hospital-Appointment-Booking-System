@@ -1,5 +1,5 @@
 {
-  "mode": "OIC",
+  "mode": "ORDS",
   "oic_phases": [
     "phase1",
     "phase2",

@@ -55,6 +55,11 @@ export interface AuthUser {
   department_id?: number | null;
   department_name?: string | null;
   specialization?: string | null;
+  global_doctor_id?: number | null;
+  branch_id?: number | null;
+  branch_name?: string | null;
+  currency_code?: string | null;
+  portal_scope?: 'HQ' | 'GLOBAL_BRANCH';
   auth_mode?: 'ords' | 'bridge' | 'system' | 'managed';
 }
 
@@ -275,7 +280,13 @@ export interface ManagedUserRecord {
   role: RoleName;
   status: AccountStatus;
   doctor_id?: number | null;
+  global_doctor_id?: number | null;
   patient_id?: number | null;
+  branch_id?: number | null;
+  branch_name?: string | null;
+  currency_code?: string | null;
+  portal_scope?: 'HQ' | 'GLOBAL_BRANCH';
+  needs_email?: boolean;
   grants: string[];
   revokes: string[];
   role_permissions: string[];
@@ -550,6 +561,8 @@ export type RouteKey =
   | 'security-settings'
   | 'error-logs'
   | 'review-moderation'
+  | 'global-network'
+  | 'global-management'
   | 'profile';
 
 export interface NavItem {
@@ -642,3 +655,269 @@ export interface AnalyticsDatasetResponse {
     export_geographic: boolean;
   };
 }
+
+export type BranchTier = 'FLAGSHIP_HQ' | 'REGIONAL_HUB' | 'CITY_CLINIC';
+
+export interface GlobalCountry {
+  country_id: number;
+  country_code: string;
+  country_name: string;
+  currency_code: string;
+  currency_symbol: string;
+  phone_dial_code: string;
+  default_timezone: string;
+  fx_rate_to_inr: number;
+  is_active: 'Y' | 'N';
+  created_on?: string;
+}
+
+export interface GlobalState {
+  state_id: number;
+  country_id: number;
+  country_code?: string;
+  country_name?: string;
+  state_code: string;
+  state_name: string;
+  is_active: 'Y' | 'N';
+}
+
+export interface GlobalCity {
+  city_id: number;
+  state_id: number;
+  country_id: number;
+  country_code?: string;
+  state_code?: string;
+  state_name?: string;
+  city_code: string;
+  city_name: string;
+  timezone_iana: string;
+  is_active: 'Y' | 'N';
+}
+
+export interface GlobalBranch {
+  branch_id: number;
+  country_id: number;
+  country_code: string;
+  country_name: string;
+  state_id?: number | null;
+  state_code?: string | null;
+  state_name?: string | null;
+  city_id?: number | null;
+  currency_symbol?: string;
+  fx_rate_to_inr?: number;
+  branch_code: string;
+  branch_name: string;
+  city: string;
+  address_line?: string | null;
+  postal_code?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  timezone_iana: string;
+  currency_code: string;
+  branch_tier?: BranchTier;
+  bed_capacity?: number;
+  emergency_24x7?: 'Y' | 'N';
+  telehealth_enabled?: 'Y' | 'N';
+  is_headquarters: 'Y' | 'N';
+  is_active: 'Y' | 'N';
+  created_on?: string;
+}
+
+export interface GlobalBranchDepartment {
+  global_dept_id: number;
+  branch_id: number;
+  branch_code?: string;
+  branch_name?: string;
+  city?: string;
+  currency_code?: string;
+  department_code: string;
+  department_name: string;
+  description?: string | null;
+  is_specialized: 'Y' | 'N';
+  local_consultation_fee?: number | null;
+  is_active: 'Y' | 'N';
+}
+
+export interface GlobalBranchDoctor {
+  global_doctor_id: number;
+  branch_id: number;
+  branch_code?: string;
+  branch_name?: string;
+  city?: string;
+  global_dept_id: number;
+  department_name?: string;
+  first_name: string;
+  last_name: string;
+  specialization?: string | null;
+  local_consultation_fee: number;
+  currency_code: string;
+  tele_consult_flag: 'Y' | 'N';
+  employment_type?: string;
+  is_primary_branch?: 'Y' | 'N';
+  is_active: 'Y' | 'N';
+}
+
+export interface LegacyBranchDepartment {
+  branch_dept_id: number;
+  branch_id: number;
+  branch_code: string;
+  branch_name: string;
+  department_id: number;
+  department_name: string;
+  is_specialized: 'Y' | 'N';
+  local_consultation_fee?: number | null;
+  currency_code: string;
+  is_active: 'Y' | 'N';
+}
+
+export interface LegacyDoctorBranch {
+  doc_branch_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  department_id: number;
+  branch_id: number;
+  branch_code: string;
+  branch_name: string;
+  currency_code: string;
+  is_primary_branch: 'Y' | 'N';
+  local_consultation_fee?: number | null;
+  is_active: 'Y' | 'N';
+}
+
+export interface GlobalSlot {
+  slot_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  department_id: number;
+  department_name: string;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  max_patients_per_slot: number;
+  booked_patients: number;
+  status: 'AVAILABLE' | 'SOLD_OUT' | 'CANCELLED';
+  branch_id: number;
+  branch_code: string;
+  branch_name: string;
+  branch_timezone: string;
+  currency_code: string;
+  country_code: string;
+  country_name: string;
+  branch_resolution: 'LINKED' | 'HQ_DEFAULT';
+}
+
+export interface GlobalAppointment {
+  appointment_id: number;
+  appointment_ref: string;
+  patient_id: number;
+  patient_name: string;
+  slot_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  department_id: number;
+  department_name: string;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  status: 'HELD' | 'CONFIRMED' | 'CANCELLED' | 'NO_SHOW' | 'COMPLETED';
+  booking_source: string;
+  consultation_mode: ConsultationMode;
+  hold_expires_at?: string | null;
+  created_on?: string;
+  branch_id: number;
+  branch_code: string;
+  branch_name: string;
+  branch_timezone: string;
+  currency_code: string;
+  country_code: string;
+  country_name: string;
+  paid_local_currency?: string | null;
+  paid_local_amount?: number | null;
+  branch_resolution: 'LINKED' | 'HQ_DEFAULT';
+}
+
+export interface GlobalPayment {
+  payment_id: number;
+  appointment_id: number;
+  appointment_ref: string;
+  payment_ref: string;
+  base_inr_amount: number;
+  payment_method: string;
+  status: string;
+  created_on: string;
+  branch_id: number;
+  branch_code: string;
+  branch_name: string;
+  country_code: string;
+  local_currency: string;
+  local_amount: number;
+  fx_rate_to_inr: number;
+}
+
+export interface GlobalPatientProfile {
+  patient_profile_id: number;
+  patient_id: number;
+  country_id?: number | null;
+  country_code?: string | null;
+  country_name?: string | null;
+  home_branch_id?: number | null;
+  branch_code?: string | null;
+  branch_name?: string | null;
+  city?: string | null;
+  address_line?: string | null;
+  postal_code?: string | null;
+  preferred_currency?: string | null;
+  updated_on?: string;
+}
+
+export interface GlobalBranchReferral {
+  referral_id: number;
+  referral_ref: string;
+  patient_id: number;
+  patient_name: string;
+  source_branch_id: number;
+  source_branch_name?: string;
+  target_branch_id: number;
+  target_branch_name?: string;
+  department_id: number;
+  department_name?: string;
+  doctor_id?: number | null;
+  doctor_name?: string | null;
+  priority: 'ROUTINE' | 'URGENT' | 'EMERGENCY';
+  status: string;
+  clinical_reason: string;
+  notes?: string | null;
+  requested_by: string;
+  created_on?: string;
+}
+
+export interface GlobalBranchUtilisation {
+  branch_id: number;
+  branch_code: string;
+  branch_name: string;
+  city: string;
+  timezone_iana: string;
+  currency_code: string;
+  country_code: string;
+  country_name: string;
+  total_slots: number;
+  booked_slots: number;
+  total_appointments: number;
+  confirmed_appointments: number;
+  completed_appointments: number;
+  total_local_revenue: number;
+  total_inr_revenue: number;
+}
+
+export interface GlobalNetworkPayload {
+  countries: GlobalCountry[];
+  states: GlobalState[];
+  cities: GlobalCity[];
+  branches: GlobalBranch[];
+  global_departments: GlobalBranchDepartment[];
+  global_doctors: GlobalBranchDoctor[];
+  branch_departments: LegacyBranchDepartment[];
+  doctor_branches: LegacyDoctorBranch[];
+  utilisation: GlobalBranchUtilisation[];
+}
+

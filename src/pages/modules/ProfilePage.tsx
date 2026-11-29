@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Building2, Clock, Stethoscope } from 'lucide-react';
 import type { Department, Doctor, DoctorLeave, DoctorShiftConfig, Patient } from '../../types/opd';
 import { apiClient, isEndpointNotDeployedError } from '../../services/apiClient';
+import { globalApi } from '../../services/globalApi';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { ROLE_LABELS } from '../../utils/permissions';
-import { formatCurrencyInr, formatDisplayDate } from '../../utils/rules';
+import { formatDisplayDate } from '../../utils/rules';
+import { formatGlobalCurrency } from '../../utils/globalBranch';
 import {
   formatShiftSummary,
   getTodayIsoLocal,
@@ -25,6 +27,8 @@ export function ProfilePage() {
   const [patient, setPatient] = useState<Patient | null>(null);
   const [doctor, setDoctor] = useState<Doctor | null>(null);
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [branchName, setBranchName] = useState<string | null>(null);
+  const [currencyCode, setCurrencyCode] = useState('INR');
   const [doctorShift, setDoctorShift] = useState<DoctorShiftConfig | null>(null);
   const [onLeaveToday, setOnLeaveToday] = useState(false);
   const [now, setNow] = useState(() => new Date());
@@ -75,12 +79,50 @@ export function ProfilePage() {
           docs.map((d) => d.department_id),
           activeDepts,
         );
-        const found =
+        let found =
           (user.doctor_id ? docs.find((d) => d.doctor_id === user.doctor_id) : undefined) ||
-          docs[0] ||
           null;
+        let resolvedBranchName: string | null = user.branch_name || null;
+        let resolvedCurrency = user.currency_code || 'INR';
+
+        if (!found) {
+          const overview = await globalApi.getPublicOverview().catch(() => null);
+          const globalDocs = overview?.global_doctors ?? [];
+          const targetId = user.global_doctor_id ?? user.doctor_id;
+          const cleanUserName = user.full_name.replace(/^dr\.?\s*/i, '').trim().toLowerCase();
+          const gd =
+            (targetId
+              ? globalDocs.find((g) => Number(g.global_doctor_id) === Number(targetId))
+              : undefined) ||
+            globalDocs.find(
+              (g) => `${g.first_name} ${g.last_name}`.trim().toLowerCase() === cleanUserName,
+            );
+          if (gd) {
+            found = {
+              doctor_id: gd.global_doctor_id,
+              department_id: gd.global_dept_id,
+              department_name: gd.department_name || `Department #${gd.global_dept_id}`,
+              first_name: gd.first_name,
+              last_name: gd.last_name,
+              specialization: gd.specialization ?? null,
+              consultation_fee: Number(gd.local_consultation_fee || 0),
+              tele_consult_flag: gd.tele_consult_flag === 'N' ? 'N' : 'Y',
+              employment_type: gd.employment_type === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME',
+              is_active: gd.is_active === 'N' ? 'N' : 'Y',
+            };
+            resolvedBranchName = gd.branch_name || resolvedBranchName;
+            resolvedCurrency = gd.currency_code || resolvedCurrency;
+          }
+        }
+
+        if (!found && !user.doctor_id && !user.global_doctor_id) {
+          found = docs[0] || null;
+        }
+
         setDoctor(found);
         setDepartments(depts);
+        setBranchName(resolvedBranchName);
+        setCurrencyCode(resolvedCurrency);
         setDoctorShift(shiftsRes.shift || null);
         setOnLeaveToday(
           found ? isDateCoveredByApprovedLeave(getTodayIsoLocal(), leaves, found.doctor_id) : false,
@@ -320,6 +362,7 @@ export function ProfilePage() {
   if (user.role === 'DOCTOR' && doctor) {
     const deptName =
       departments.find((d) => d.department_id === doctor.department_id)?.department_name ||
+      doctor.department_name ||
       user.department_name ||
       `Department #${doctor.department_id}`;
     const isOnDutyNow = isDoctorWithinShiftWindow({
@@ -386,9 +429,15 @@ export function ProfilePage() {
                     <span className="inline-flex items-center gap-1.5 rounded-xl sm:rounded-full border border-teal-200 bg-white/90 px-3 py-1 text-xs font-semibold text-teal-900 shadow-2xs">
                       <Stethoscope className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
                       <span>
-                        {deptName} OPD • Consultation {formatCurrencyInr(doctor.consultation_fee)}
+                        {deptName} OPD • Consultation{' '}
+                        {formatGlobalCurrency(doctor.consultation_fee, currencyCode)}
                       </span>
                     </span>
+                    {branchName && (
+                      <span className="inline-flex items-center rounded border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
+                        {branchName}
+                      </span>
+                    )}
                     {doctor.specialization && (
                       <span className="text-xs font-medium text-slate-600">
                         {doctor.specialization}
@@ -411,7 +460,7 @@ export function ProfilePage() {
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5">
               <p className="text-xs font-medium text-slate-500">Consultation Fee</p>
               <p className="mt-1 font-mono text-sm font-bold text-slate-900 tabular-nums">
-                {formatCurrencyInr(doctor.consultation_fee)}
+                {formatGlobalCurrency(doctor.consultation_fee, currencyCode)}
               </p>
             </div>
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5">

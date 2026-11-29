@@ -119,6 +119,56 @@
       "is_registered": true,
       "registered_at": "2026-11-26T07:44:25.672Z",
       "updated_at": "2026-11-26T07:44:25.672Z"
+    },
+    "82": {
+      "doctor_id": 82,
+      "doctor_name": "Dr. Sachin Ram",
+      "sessions": [
+        {
+          "start_time": "09:00",
+          "end_time": "13:00"
+        },
+        {
+          "start_time": "14:00",
+          "end_time": "17:00"
+        }
+      ],
+      "slot_duration_mins": 30,
+      "working_days": [
+        "MONDAY",
+        "TUESDAY",
+        "WEDNESDAY",
+        "THURSDAY",
+        "FRIDAY"
+      ],
+      "is_registered": true,
+      "registered_at": "2026-11-29T13:52:28.399Z",
+      "updated_at": "2026-11-29T13:52:28.399Z"
+    },
+    "2001": {
+      "doctor_id": 2001,
+      "doctor_name": "Dr. Kavitha Krishnamurthy",
+      "sessions": [
+        {
+          "start_time": "09:00",
+          "end_time": "13:00"
+        },
+        {
+          "start_time": "14:00",
+          "end_time": "17:00"
+        }
+      ],
+      "slot_duration_mins": 30,
+      "working_days": [
+        "MONDAY",
+        "TUESDAY",
+        "WEDNESDAY",
+        "THURSDAY",
+        "FRIDAY"
+      ],
+      "is_registered": true,
+      "registered_at": "2026-11-29T13:45:21.814Z",
+      "updated_at": "2026-11-29T13:45:21.814Z"
     }
   },
   "change_requests": [

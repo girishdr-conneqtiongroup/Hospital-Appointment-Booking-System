@@ -3,7 +3,7 @@ import type {
   AuditLogRecord,
   ConsultationMode,
   RbacAuditLogEntry,
-} from '../types/opd';
+} from '../types/opd.ts';
 
 export type AuditLogCategoryFilter = 'ALL' | AuditLogCategory;
 

@@ -4,9 +4,9 @@ import type {
   DoctorLeave,
   PortalNotification,
   ShiftChangeRequest,
-} from '../types/opd';
-import { formatShiftSummary } from './calendar';
-import { formatDisplayDate } from './rules';
+} from '../types/opd.ts';
+import { formatShiftSummary } from './calendar.ts';
+import { formatDisplayDate } from './rules.ts';
 
 export interface PatientNotificationLike {
   id: string;

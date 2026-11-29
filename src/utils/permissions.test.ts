@@ -47,7 +47,7 @@ function makeUser(role: AuthUser['role'], overrides?: Partial<AuthUser>): AuthUs
   };
 }
 
-test('Super Admin Karan Tulsani sees all 6 governance routes and hospital modules', () => {
+test('Super Admin Karan Tulsani sees all 7 governance routes and hospital modules', () => {
   const superAdmin = makeUser('SUPER_ADMIN');
   const nav = getNavForUser(superAdmin);
   const governanceKeys = nav.filter((n) => n.section === 'governance').map((n) => n.key);
@@ -58,6 +58,7 @@ test('Super Admin Karan Tulsani sees all 6 governance routes and hospital module
     'permission-management',
     'audit-logs',
     'security-settings',
+    'global-management',
   ]);
   assert.equal(canAccessRoute(superAdmin, 'analytics'), true);
   assert.equal(canAccessRoute(superAdmin, 'medical-records'), true);

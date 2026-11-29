@@ -4,7 +4,7 @@ import type {
   PrescriptionEntry,
   ShiftChangeRequest,
   ShiftSession,
-} from '../types/opd';
+} from '../types/opd.ts';
 
 function parseJsonArray<T>(raw: unknown, fallback: T[] = []): T[] {
   if (Array.isArray(raw)) return raw as T[];
