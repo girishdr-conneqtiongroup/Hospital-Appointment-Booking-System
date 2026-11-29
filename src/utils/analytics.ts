@@ -6,6 +6,8 @@ export interface AnalyticsFilterState {
   toMonth: string; // YYYY-MM or ''
   department: string; // 'ALL' or department_name
   city: string; // 'ALL' or city
+  country?: string; // 'ALL' or country_name
+  branch?: string; // 'ALL' or branch_name
   consultationMode?: 'ALL' | ConsultationMode;
 }
 
@@ -70,6 +72,26 @@ export interface BreakdownRow {
   completionRatePct?: number;
 }
 
+export interface BranchAnalyticsRow {
+  branch_name: string;
+  country_name: string;
+  currency_code: string;
+  totalVisits: number;
+  uniquePatients: number;
+  sharePct: number;
+  revenueInr: number;
+  localRevenue: number;
+}
+
+export interface CountryAnalyticsRow {
+  country_name: string;
+  country_code: string;
+  totalVisits: number;
+  uniquePatients: number;
+  sharePct: number;
+  revenueInr: number;
+}
+
 export interface HospitalAnalyticsReport {
   totalVisits: number;
   activeVisits: number;
@@ -96,6 +118,8 @@ export interface HospitalAnalyticsReport {
   topDepartments: DepartmentAnalyticsRow[];
   topCities: CityAnalyticsRow[];
   topLocalities: LocalityAnalyticsRow[];
+  topBranches: BranchAnalyticsRow[];
+  topCountries: CountryAnalyticsRow[];
   consultationModes: BreakdownRow[];
   bookingSources: BreakdownRow[];
   paymentMethods: BreakdownRow[];
@@ -144,6 +168,14 @@ export function filterAnalyticsRecords(
     if (filters.toMonth && rec.visit_month > filters.toMonth) return false;
     if (filters.department !== 'ALL' && rec.department_name !== filters.department) return false;
     if (filters.city !== 'ALL' && rec.city.toLowerCase() !== filters.city.toLowerCase()) return false;
+    if (filters.country && filters.country !== 'ALL') {
+      const recCountry = rec.country_name || 'India';
+      if (recCountry.toLowerCase() !== filters.country.toLowerCase()) return false;
+    }
+    if (filters.branch && filters.branch !== 'ALL') {
+      const recBranch = rec.branch_name || 'CarePulse Bengaluru Headquarters';
+      if (recBranch.toLowerCase() !== filters.branch.toLowerCase()) return false;
+    }
     if (
       filters.consultationMode &&
       filters.consultationMode !== 'ALL' &&
@@ -380,6 +412,81 @@ export function computeHospitalAnalytics(rawRecords: AnalyticsVisitRecord[]): Ho
     }))
     .sort((a, b) => b.totalVisits - a.totalVisits || b.uniquePatients - a.uniquePatients);
 
+  // Countries & Global Hospital Branches
+  const countryMap = new Map<
+    string,
+    { country_code: string; totalVisits: number; revenueInr: number; patients: Set<number> }
+  >();
+  const branchMap = new Map<
+    string,
+    {
+      branch_name: string;
+      country_name: string;
+      currency_code: string;
+      totalVisits: number;
+      revenueInr: number;
+      localRevenue: number;
+      patients: Set<number>;
+    }
+  >();
+
+  for (const r of records) {
+    const cName = r.country_name || 'India';
+    const cCode = r.country_code || 'IN';
+    const bName = r.branch_name || 'CarePulse Bengaluru Headquarters';
+    const curCode = r.currency_code || 'INR';
+
+    const cEntry = countryMap.get(cName) || {
+      country_code: cCode,
+      totalVisits: 0,
+      revenueInr: 0,
+      patients: new Set<number>(),
+    };
+    cEntry.totalVisits += 1;
+    cEntry.revenueInr += Number(r.amount || 0);
+    cEntry.patients.add(r.patient_id);
+    countryMap.set(cName, cEntry);
+
+    const bEntry = branchMap.get(bName) || {
+      branch_name: bName,
+      country_name: cName,
+      currency_code: curCode,
+      totalVisits: 0,
+      revenueInr: 0,
+      localRevenue: 0,
+      patients: new Set<number>(),
+    };
+    bEntry.totalVisits += 1;
+    bEntry.revenueInr += Number(r.amount || 0);
+    bEntry.localRevenue += Number(r.local_amount ?? r.amount ?? 0);
+    bEntry.patients.add(r.patient_id);
+    branchMap.set(bName, bEntry);
+  }
+
+  const topCountries: CountryAnalyticsRow[] = Array.from(countryMap.entries())
+    .map(([country_name, c]) => ({
+      country_name,
+      country_code: c.country_code,
+      totalVisits: c.totalVisits,
+      uniquePatients: c.patients.size,
+      sharePct: pct(c.totalVisits, totalVisits),
+      revenueInr: c.revenueInr,
+    }))
+    .sort((a, b) => b.totalVisits - a.totalVisits || b.revenueInr - a.revenueInr);
+
+  const topBranches: BranchAnalyticsRow[] = Array.from(branchMap.values())
+    .map((b) => ({
+      branch_name: b.branch_name,
+      country_name: b.country_name,
+      currency_code: b.currency_code,
+      totalVisits: b.totalVisits,
+      uniquePatients: b.patients.size,
+      sharePct: pct(b.totalVisits, totalVisits),
+      revenueInr: b.revenueInr,
+      localRevenue: Math.round(b.localRevenue * 100) / 100,
+    }))
+    .sort((a, b) => b.totalVisits - a.totalVisits || b.revenueInr - a.revenueInr);
+
   // Consultation Modes (excludes cancelled appointments from active consultation counts)
   const consultationModes = buildBreakdown(activeRecords, (r) =>
     normalizeRecordConsultationMode(r) === 'ONLINE'
@@ -473,6 +580,8 @@ export function computeHospitalAnalytics(rawRecords: AnalyticsVisitRecord[]): Ho
     topDepartments,
     topCities,
     topLocalities,
+    topBranches,
+    topCountries,
     consultationModes,
     bookingSources,
     paymentMethods,
@@ -534,6 +643,16 @@ export function buildAnalyticsCsv(report: HospitalAnalyticsReport): string {
   for (const l of report.topLocalities) {
     lines.push(
       `Top Locality,"${l.locality}","${l.city}",${l.totalVisits},${l.uniquePatients},${l.sharePct}%,${l.revenue}`,
+    );
+  }
+  for (const b of report.topBranches) {
+    lines.push(
+      `Global Branch,"${b.branch_name}","${b.country_name} (${b.currency_code} ${b.localRevenue})",${b.totalVisits},${b.uniquePatients},${b.sharePct}%,${b.revenueInr}`,
+    );
+  }
+  for (const c of report.topCountries) {
+    lines.push(
+      `Country,"${c.country_name}","${c.country_code}",${c.totalVisits},${c.uniquePatients},${c.sharePct}%,${c.revenueInr}`,
     );
   }
   return lines.join('\n');

@@ -533,3 +533,20 @@ export function canActorModifyTargetUser(
 
   return { allowed: true };
 }
+
+export function canAdminMutateBranch(input: {
+  actorRole?: RoleName | null;
+  actorBranchId?: number | null;
+  targetBranchId?: number | null;
+}): boolean {
+  if (input.actorRole === 'SUPER_ADMIN') return true;
+  if (input.actorRole !== 'ADMIN') return false;
+  const actorBr = Number(input.actorBranchId || 0);
+  const targetBr = Number(input.targetBranchId || 0);
+  return actorBr > 0 && targetBr > 0 && actorBr === targetBr;
+}
+
+export function canBookOnGlobalNetwork(role?: RoleName | null): boolean {
+  return role === 'PATIENT';
+}
+

@@ -1,4 +1,18 @@
-import type { AnalyticsVisitRecord, ConsultationMode, Department, Doctor } from '../types/opd.ts';
+import type {
+  AnalyticsVisitRecord,
+  ConsultationMode,
+  Department,
+  Doctor,
+  GlobalBranch,
+  GlobalBranchDepartment,
+  GlobalBranchDoctor,
+} from '../types/opd.ts';
+
+export interface GlobalAnalyticsSeedContext {
+  branches?: GlobalBranch[];
+  globalDepartments?: GlobalBranchDepartment[];
+  globalDoctors?: GlobalBranchDoctor[];
+}
 
 export function deriveDeterministicConsultationMode(
   recordId: string,
@@ -169,9 +183,232 @@ const TIME_SLOTS_WEIGHTED = [
   { item: '16:00', weight: 5 },
 ];
 
+interface GlobalBranchSeedSpec {
+  branch_id: number;
+  branch_name: string;
+  city: string;
+  country_code: string;
+  country_name: string;
+  currency_code: string;
+  fx_rate_to_inr: number;
+  weight: number;
+  localities: string[];
+  fallbackDoctor: {
+    global_doctor_id: number;
+    first_name: string;
+    last_name: string;
+    department_id: number;
+    department_name: string;
+    specialization: string;
+    local_fee: number;
+    tele_consult_flag: 'Y' | 'N';
+  };
+}
+
+const DEFAULT_GLOBAL_BRANCH_SPECS: GlobalBranchSeedSpec[] = [
+  {
+    branch_id: 2,
+    branch_name: 'CarePulse Bengaluru Headquarters',
+    city: 'Bengaluru',
+    country_code: 'IN',
+    country_name: 'India',
+    currency_code: 'INR',
+    fx_rate_to_inr: 1,
+    weight: 30,
+    localities: ['Indiranagar', 'Koramangala', 'Jayanagar', 'HSR Layout'],
+    fallbackDoctor: {
+      global_doctor_id: 2,
+      first_name: 'Priya',
+      last_name: 'Sharma',
+      department_id: 21,
+      department_name: 'Neurology',
+      specialization: 'Electrophysiology',
+      local_fee: 600,
+      tele_consult_flag: 'Y',
+    },
+  },
+  {
+    branch_id: 3,
+    branch_name: 'CarePulse Bengaluru Whitefield',
+    city: 'Bengaluru',
+    country_code: 'IN',
+    country_name: 'India',
+    currency_code: 'INR',
+    fx_rate_to_inr: 1,
+    weight: 10,
+    localities: ['Whitefield', 'Brookefield', 'Marathahalli'],
+    fallbackDoctor: {
+      global_doctor_id: 2001,
+      first_name: 'Kavitha',
+      last_name: 'Krishnamurthy',
+      department_id: 1001,
+      department_name: 'Cardiology & Heart Rhythm',
+      specialization: 'Interventional Cardiology',
+      local_fee: 950,
+      tele_consult_flag: 'Y',
+    },
+  },
+  {
+    branch_id: 5,
+    branch_name: 'CarePulse Mumbai Bandra Kurla',
+    city: 'Mumbai',
+    country_code: 'IN',
+    country_name: 'India',
+    currency_code: 'INR',
+    fx_rate_to_inr: 1,
+    weight: 9,
+    localities: ['Bandra West', 'BKC', 'Dadar'],
+    fallbackDoctor: {
+      global_doctor_id: 2006,
+      first_name: 'Siddharth',
+      last_name: 'Deshmukh',
+      department_id: 1006,
+      department_name: 'Medical Oncology',
+      specialization: 'Precision Medical Oncology',
+      local_fee: 1500,
+      tele_consult_flag: 'Y',
+    },
+  },
+  {
+    branch_id: 8,
+    branch_name: 'CarePulse Chennai Adyar',
+    city: 'Chennai',
+    country_code: 'IN',
+    country_name: 'India',
+    currency_code: 'INR',
+    fx_rate_to_inr: 1,
+    weight: 6,
+    localities: ['Adyar', 'Mylapore', 'Velachery'],
+    fallbackDoctor: {
+      global_doctor_id: 2013,
+      first_name: 'Senthil',
+      last_name: 'Natarajan',
+      department_id: 1013,
+      department_name: 'Cardiothoracic Vascular Hub',
+      specialization: 'Cardiothoracic Surgery',
+      local_fee: 1250,
+      tele_consult_flag: 'Y',
+    },
+  },
+  {
+    branch_id: 9,
+    branch_name: 'CarePulse New Delhi Saket',
+    city: 'New Delhi',
+    country_code: 'IN',
+    country_name: 'India',
+    currency_code: 'INR',
+    fx_rate_to_inr: 1,
+    weight: 7,
+    localities: ['Saket', 'Hauz Khas', 'Greater Kailash'],
+    fallbackDoctor: {
+      global_doctor_id: 2015,
+      first_name: 'Rajeev',
+      last_name: 'Malhotra',
+      department_id: 1015,
+      department_name: 'Hematology & BMT Clinic',
+      specialization: 'Clinical Hematology',
+      local_fee: 1300,
+      tele_consult_flag: 'Y',
+    },
+  },
+  {
+    branch_id: 1,
+    branch_name: 'CarePulse Singapore Orchard',
+    city: 'Singapore',
+    country_code: 'SG',
+    country_name: 'Singapore',
+    currency_code: 'SGD',
+    fx_rate_to_inr: 62.5,
+    weight: 11,
+    localities: ['Orchard', 'Novena', 'River Valley'],
+    fallbackDoctor: {
+      global_doctor_id: 2023,
+      first_name: 'Wei Ming',
+      last_name: 'Tan',
+      department_id: 1023,
+      department_name: 'Genomic Oncology & Screening',
+      specialization: 'Medical Genetics & Oncology',
+      local_fee: 195,
+      tele_consult_flag: 'Y',
+    },
+  },
+  {
+    branch_id: 10,
+    branch_name: 'CarePulse Dubai Healthcare City',
+    city: 'Dubai',
+    country_code: 'AE',
+    country_name: 'United Arab Emirates',
+    currency_code: 'AED',
+    fx_rate_to_inr: 22.85,
+    weight: 10,
+    localities: ['Healthcare City', 'Downtown Dubai', 'Jumeirah'],
+    fallbackDoctor: {
+      global_doctor_id: 2017,
+      first_name: 'Tariq',
+      last_name: 'Al Mansoor',
+      department_id: 1017,
+      department_name: 'Executive Preventive Cardiology',
+      specialization: 'Preventive & Aviation Cardiology',
+      local_fee: 360,
+      tele_consult_flag: 'Y',
+    },
+  },
+  {
+    branch_id: 11,
+    branch_name: 'CarePulse London Harley Street',
+    city: 'London',
+    country_code: 'GB',
+    country_name: 'United Kingdom',
+    currency_code: 'GBP',
+    fx_rate_to_inr: 106.4,
+    weight: 9,
+    localities: ['Marylebone', 'Mayfair', 'Canary Wharf'],
+    fallbackDoctor: {
+      global_doctor_id: 2029,
+      first_name: 'Oliver',
+      last_name: 'Whitaker',
+      department_id: 1029,
+      department_name: 'Cardiac Electrophysiology',
+      specialization: 'Cardiac Electrophysiology',
+      local_fee: 225,
+      tele_consult_flag: 'Y',
+    },
+  },
+  {
+    branch_id: 12,
+    branch_name: 'CarePulse New York Midtown',
+    city: 'New York',
+    country_code: 'US',
+    country_name: 'United States',
+    currency_code: 'USD',
+    fx_rate_to_inr: 84.1,
+    weight: 8,
+    localities: ['Midtown East', 'Upper East Side', 'Tribeca'],
+    fallbackDoctor: {
+      global_doctor_id: 2037,
+      first_name: 'Elena',
+      last_name: 'Vance',
+      department_id: 1037,
+      department_name: 'Structural Heart & Valve Lab',
+      specialization: 'Structural Heart Disease',
+      local_fee: 295,
+      tele_consult_flag: 'Y',
+    },
+  },
+];
+
+const FX_BY_CURRENCY: Record<string, number> = {
+  INR: 1,
+  AED: 22.85,
+  SGD: 62.5,
+  GBP: 106.4,
+  USD: 84.1,
+};
+
 export function generateHistoricalAnalyticsSeed(
   doctorsInput: Doctor[],
   departmentsInput: Department[],
+  globalContext?: GlobalAnalyticsSeedContext,
 ): AnalyticsVisitRecord[] {
   const rng = createMulberry32(20251101);
   const doctors = (doctorsInput.length > 0 ? doctorsInput : FALLBACK_DOCTORS).filter(
@@ -180,7 +417,9 @@ export function generateHistoricalAnalyticsSeed(
   const deptNameMap = new Map<number, string>(
     departmentsInput.map((d) => [d.department_id, d.department_name]),
   );
-  // Ensure any fallback/legacy dept IDs resolve cleanly
+  for (const gd of globalContext?.globalDepartments || []) {
+    deptNameMap.set(gd.global_dept_id, gd.department_name);
+  }
   const fallbackDeptNames: Record<number, string> = {
     1: 'Neuroscience',
     2: 'Orthopedics',
@@ -191,7 +430,136 @@ export function generateHistoricalAnalyticsSeed(
     81: 'Radiology',
   };
 
-  // Build 260 recurring historical patients across cities & localities
+  // Build branch catalog merging live Oracle GBR_BRANCHES (if passed) + default flagship global branches
+  const branchSpecsMap = new Map<string, GlobalBranchSeedSpec>();
+  for (const spec of DEFAULT_GLOBAL_BRANCH_SPECS) {
+    branchSpecsMap.set(spec.branch_name.toLowerCase(), spec);
+  }
+  if (globalContext?.branches && globalContext.branches.length > 0) {
+    for (const b of globalContext.branches) {
+      if (b.is_active === 'N') continue;
+      const existing = branchSpecsMap.get(b.branch_name.toLowerCase());
+      const fx = Number(b.fx_rate_to_inr || FX_BY_CURRENCY[b.currency_code] || 1);
+      if (existing) {
+        existing.branch_id = b.branch_id;
+        existing.fx_rate_to_inr = fx;
+      } else {
+        branchSpecsMap.set(b.branch_name.toLowerCase(), {
+          branch_id: b.branch_id,
+          branch_name: b.branch_name,
+          city: b.city,
+          country_code: b.country_code,
+          country_name: b.country_name,
+          currency_code: b.currency_code || 'USD',
+          fx_rate_to_inr: fx,
+          weight: b.is_headquarters === 'Y' ? 30 : 5,
+          localities: [`${b.city} Central`, `${b.city} Medical District`],
+          fallbackDoctor: {
+            global_doctor_id: 2100 + b.branch_id,
+            first_name: 'CarePulse',
+            last_name: `${b.city} Specialist`,
+            department_id: 1100 + b.branch_id,
+            department_name: 'General Medicine',
+            specialization: 'Multi-Specialty OPD',
+            local_fee: Math.max(80, Math.round(700 / fx)),
+            tele_consult_flag: b.telehealth_enabled === 'N' ? 'N' : 'Y',
+          },
+        });
+      }
+    }
+  }
+  const branchSpecs = Array.from(branchSpecsMap.values());
+  const branchById = new Map<number, GlobalBranchSeedSpec>(
+    branchSpecs.map((b) => [b.branch_id, b]),
+  );
+  const hqSpec =
+    branchSpecs.find((b) => b.branch_name.toLowerCase().includes('headquarters')) || branchSpecs[0];
+
+  // Build weighted doctors roster spanning HQ doctors + global branch doctors
+  interface SeedDoctorEntry {
+    doctor_id: number;
+    department_id: number;
+    department_name: string;
+    first_name: string;
+    last_name: string;
+    specialization: string;
+    local_fee: number;
+    fx_rate_to_inr: number;
+    tele_consult_flag: 'Y' | 'N';
+    branch: GlobalBranchSeedSpec;
+    weight: number;
+  }
+
+  const hqDoctors = (doctorsInput.length > 0 ? doctorsInput : FALLBACK_DOCTORS).filter(
+    (d) => d.is_active !== 'N',
+  );
+  const doctorEntries: SeedDoctorEntry[] = hqDoctors.map((doc) => {
+    const fullName = `${doc.first_name} ${doc.last_name}`.toLowerCase();
+    let weight = 10;
+    if (fullName.includes('priya')) weight = 22;
+    else if (fullName.includes('vikram')) weight = 19;
+    else if (fullName.includes('sneha')) weight = 16;
+    else if (fullName.includes('anil')) weight = 14;
+    else if (fullName.includes('arjun nair')) weight = 12;
+    else if (fullName.includes('rohit')) weight = 10;
+    return {
+      doctor_id: doc.doctor_id,
+      department_id: doc.department_id,
+      department_name:
+        deptNameMap.get(doc.department_id) ||
+        fallbackDeptNames[doc.department_id] ||
+        `Department #${doc.department_id}`,
+      first_name: doc.first_name,
+      last_name: doc.last_name,
+      specialization: doc.specialization || 'General OPD',
+      local_fee: Number(doc.consultation_fee || 500),
+      fx_rate_to_inr: 1,
+      tele_consult_flag: doc.tele_consult_flag || 'Y',
+      branch: hqSpec,
+      weight,
+    };
+  });
+
+  const activeGlobalDocs = (globalContext?.globalDoctors || []).filter((gd) => gd.is_active !== 'N');
+  const coveredBranchIds = new Set<number>();
+  for (const gd of activeGlobalDocs) {
+    const br = branchById.get(gd.branch_id) || hqSpec;
+    coveredBranchIds.add(br.branch_id);
+    doctorEntries.push({
+      doctor_id: gd.global_doctor_id,
+      department_id: gd.global_dept_id,
+      department_name:
+        gd.department_name ||
+        deptNameMap.get(gd.global_dept_id) ||
+        'Specialty OPD',
+      first_name: gd.first_name,
+      last_name: gd.last_name,
+      specialization: gd.specialization || 'Global Specialty Care',
+      local_fee: Number(gd.local_consultation_fee || 150),
+      fx_rate_to_inr: br.fx_rate_to_inr || FX_BY_CURRENCY[gd.currency_code || 'INR'] || 1,
+      tele_consult_flag: gd.tele_consult_flag || 'Y',
+      branch: br,
+      weight: br.country_code === 'IN' ? 7 : 8,
+    });
+  }
+  for (const br of branchSpecs) {
+    if (br.branch_id === hqSpec.branch_id || coveredBranchIds.has(br.branch_id)) continue;
+    doctorEntries.push({
+      doctor_id: br.fallbackDoctor.global_doctor_id,
+      department_id: br.fallbackDoctor.department_id,
+      department_name: br.fallbackDoctor.department_name,
+      first_name: br.fallbackDoctor.first_name,
+      last_name: br.fallbackDoctor.last_name,
+      specialization: br.fallbackDoctor.specialization,
+      local_fee: br.fallbackDoctor.local_fee,
+      fx_rate_to_inr: br.fx_rate_to_inr,
+      tele_consult_flag: br.fallbackDoctor.tele_consult_flag,
+      branch: br,
+      weight: br.weight,
+    });
+  }
+
+  // Build 260 recurring historical patients
   const patientPool: HistoricalPatientTemplate[] = [];
   for (let i = 1; i <= 260; i++) {
     const gender = pickWeighted<'MALE' | 'FEMALE' | 'OTHER'>(rng, [
@@ -227,27 +595,13 @@ export function generateHistoricalAnalyticsSeed(
     });
   }
 
-  // Assign distinct realistic doctor demand weights so top-doctor rankings are clear & meaningful
-  const doctorWeights = doctors.map((doc) => {
-    const fullName = `${doc.first_name} ${doc.last_name}`.toLowerCase();
-    let weight = 10;
-    if (fullName.includes('priya')) weight = 24;
-    else if (fullName.includes('vikram')) weight = 21;
-    else if (fullName.includes('sneha')) weight = 18;
-    else if (fullName.includes('anil')) weight = 16;
-    else if (fullName.includes('arjun nair')) weight = 13;
-    else if (fullName.includes('rohit')) weight = 11;
-    else if (fullName.includes('suhas')) weight = 9;
-    else weight = 8;
-    return { item: doc, weight };
-  });
+  const doctorWeights = doctorEntries.map((doc) => ({ item: doc, weight: doc.weight }));
 
   const records: AnalyticsVisitRecord[] = [];
   let seq = 1;
 
   for (const monthSpec of MONTHLY_TARGET_COUNTS) {
     for (let k = 0; k < monthSpec.targetVisits; k++) {
-      // Slightly lower volume on Sundays (dayOfWeek === 0), higher Mon–Sat
       let dayNum = 1 + Math.floor(rng() * monthSpec.days);
       const candidateIso = `${monthSpec.month}-${String(dayNum).padStart(2, '0')}`;
       const dow = new Date(`${candidateIso}T00:00:00Z`).getUTCDay();
@@ -257,7 +611,6 @@ export function generateHistoricalAnalyticsSeed(
       const visit_date = `${monthSpec.month}-${String(dayNum).padStart(2, '0')}`;
 
       const doctor = pickWeighted(rng, doctorWeights);
-      // Pediatricians skew younger patients
       let patient = patientPool[Math.floor(rng() * patientPool.length)];
       if (doctor.department_id === 5 && rng() < 0.65) {
         const young = patientPool.filter((p) => p.age_group === '0-18');
@@ -283,21 +636,17 @@ export function generateHistoricalAnalyticsSeed(
               { item: 'NO_SHOW', weight: booking_source === 'WALK_IN' ? 4 : 12 },
             ]);
 
-      const fee = Number(doctor.consultation_fee || 500);
+      const localFee = Number(doctor.local_fee || 500);
+      const inrEquivalent = Math.round(localFee * (doctor.fx_rate_to_inr || 1));
       const isPaid = status === 'COMPLETED' || status === 'CONFIRMED';
       const payment_method = isPaid
         ? pickWeighted<AnalyticsVisitRecord['payment_method']>(rng, [
-            { item: 'UPI', weight: 54 },
-            { item: 'CARD', weight: 22 },
+            { item: 'UPI', weight: doctor.branch.country_code === 'IN' ? 54 : 12 },
+            { item: 'CARD', weight: doctor.branch.country_code === 'IN' ? 22 : 56 },
             { item: 'CASH', weight: booking_source === 'WALK_IN' ? 28 : 10 },
-            { item: 'NETBANKING', weight: 6 },
+            { item: 'NETBANKING', weight: 12 },
           ])
         : 'UNPAID';
-
-      const department_name =
-        deptNameMap.get(doctor.department_id) ||
-        fallbackDeptNames[doctor.department_id] ||
-        `Department #${doctor.department_id}`;
 
       const consultation_mode: ConsultationMode =
         doctor.tele_consult_flag === 'N'
@@ -308,6 +657,14 @@ export function generateHistoricalAnalyticsSeed(
             ? 'ONLINE'
             : 'FACE_TO_FACE';
 
+      const visitCity =
+        doctor.branch.branch_id === hqSpec.branch_id ? patient.city : doctor.branch.city;
+      const branchLocs = doctor.branch.localities;
+      const visitLocality =
+        doctor.branch.branch_id === hqSpec.branch_id
+          ? patient.locality
+          : branchLocs[Math.floor(rng() * branchLocs.length)] || doctor.branch.city;
+
       records.push({
         id: `HIST-${monthSpec.month}-${String(seq++).padStart(4, '0')}`,
         source: 'HISTORICAL',
@@ -317,22 +674,29 @@ export function generateHistoricalAnalyticsSeed(
         doctor_id: doctor.doctor_id,
         doctor_name: `Dr. ${doctor.first_name} ${doctor.last_name}`,
         department_id: doctor.department_id,
-        department_name,
+        department_name: doctor.department_name,
         specialization: doctor.specialization || 'General OPD',
         patient_id: patient.patient_id,
         patient_name: patient.name,
         patient_gender: patient.gender,
         patient_age_group: patient.age_group,
-        city: patient.city,
-        locality: patient.locality,
+        city: visitCity,
+        locality: visitLocality,
         status,
         booking_source,
         consultation_mode,
         payment_method,
-        amount: isPaid ? fee : 0,
+        amount: isPaid ? inrEquivalent : 0,
+        branch_id: doctor.branch.branch_id,
+        branch_name: doctor.branch.branch_name,
+        country_code: doctor.branch.country_code,
+        country_name: doctor.branch.country_name,
+        currency_code: doctor.branch.currency_code,
+        local_amount: isPaid ? localFee : 0,
       });
     }
   }
 
   return records.sort((a, b) => b.visit_date.localeCompare(a.visit_date));
 }
+

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Calendar as CalendarIcon,
@@ -15,8 +15,10 @@ import { apiClient } from '../../services/apiClient';
 import { useToast } from '../../context/ToastContext';
 import {
   buildWorkingHourWindows,
+  DEFAULT_HOSPITAL_TIMEZONE,
   doesSessionCrossMidnight,
   formatShiftSummary,
+  getDefaultCustomSlotWindow,
   getHospitalNowParts,
   getMonthGridDates,
   getWeekdayName,
@@ -88,8 +90,25 @@ export function DoctorSlotCalendar({
   const [submitting, setSubmitting] = useState(false);
 
   // Custom single slot form (for this single selected date only)
-  const [customStart, setCustomStart] = useState('17:00');
-  const [customEnd, setCustomEnd] = useState('17:30');
+  const initialCustomWin = getDefaultCustomSlotWindow(
+    todayIso,
+    new Date(),
+    DEFAULT_HOSPITAL_TIMEZONE,
+    shiftConfig?.slot_duration_mins || 30,
+  );
+  const [customStart, setCustomStart] = useState(initialCustomWin.start_time);
+  const [customEnd, setCustomEnd] = useState(initialCustomWin.end_time);
+
+  useEffect(() => {
+    const win = getDefaultCustomSlotWindow(
+      selectedDate,
+      new Date(),
+      DEFAULT_HOSPITAL_TIMEZONE,
+      shiftConfig?.slot_duration_mins || 30,
+    );
+    setCustomStart(win.start_time);
+    setCustomEnd(win.end_time);
+  }, [selectedDate, shiftConfig?.slot_duration_mins]);
 
   const gridCells = useMemo(
     () => getMonthGridDates(viewYear, viewMonth, todayIso),

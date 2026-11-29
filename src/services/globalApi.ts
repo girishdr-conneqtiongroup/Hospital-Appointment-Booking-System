@@ -1,6 +1,7 @@
 import { getSelectedBackendMode, getStoredSessionToken } from './apiClient';
 import { normalizeOrdsError } from '../utils/rules';
 import type {
+  BranchAdminRecord,
   GlobalAppointment,
   GlobalBranch,
   GlobalBranchDepartment,
@@ -8,6 +9,7 @@ import type {
   GlobalBranchReferral,
   GlobalBranchUtilisation,
   GlobalCity,
+  GlobalConsultationType,
   GlobalCountry,
   GlobalNetworkPayload,
   GlobalPatientProfile,
@@ -134,6 +136,29 @@ export const globalApi = {
     });
   },
 
+  updateGlobalDepartment(
+    globalDeptId: number,
+    input: {
+      branch_id: number;
+      department_code?: string;
+      department_name: string;
+      description?: string;
+      is_specialized?: 'Y' | 'N';
+      local_consultation_fee?: number | null;
+    },
+  ) {
+    return callGlobal<{ status: string }>(`global-departments/${globalDeptId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateGlobalDepartment(globalDeptId: number, branchId: number) {
+    return callGlobal<{ status: string }>(`global-departments/${globalDeptId}?branch_id=${branchId}`, {
+      method: 'DELETE',
+    });
+  },
+
   createGlobalDoctor(input: {
     branch_id: number;
     global_dept_id: number;
@@ -156,6 +181,86 @@ export const globalApi = {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+
+  updateGlobalDoctor(
+    globalDoctorId: number,
+    input: {
+      branch_id: number;
+      global_dept_id: number;
+      first_name: string;
+      last_name: string;
+      specialization?: string;
+      local_consultation_fee: number;
+      currency_code?: string;
+      tele_consult_flag?: 'Y' | 'N';
+      employment_type?: string;
+    },
+  ) {
+    return callGlobal<{ status: string }>(`global-doctors/${globalDoctorId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateGlobalDoctor(globalDoctorId: number, branchId: number) {
+    return callGlobal<{ status: string }>(`global-doctors/${globalDoctorId}?branch_id=${branchId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getBranchAdmins(): Promise<BranchAdminRecord[]> {
+    return (await callGlobal<{ items?: BranchAdminRecord[] }>('branch-admins')).items ?? [];
+  },
+
+  async getGlobalConsultationTypes(branchId?: number): Promise<GlobalConsultationType[]> {
+    const qs = branchId ? `?branch_id=${branchId}` : '';
+    return (
+      (await callGlobal<{ items?: GlobalConsultationType[] }>(`global-consultation-types${qs}`))
+        .items ?? []
+    );
+  },
+
+  createGlobalConsultationType(input: {
+    branch_id: number;
+    global_dept_id: number;
+    consultation_type_name: string;
+    description?: string;
+    duration_mins: number;
+    local_consultation_fee?: number | null;
+    currency_code?: string;
+  }) {
+    return callGlobal<{ status: string; global_ctype_id?: number }>(
+      'global-consultation-types',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  updateGlobalConsultationType(
+    globalCtypeId: number,
+    input: {
+      branch_id: number;
+      global_dept_id: number;
+      consultation_type_name: string;
+      description?: string;
+      duration_mins: number;
+      local_consultation_fee?: number | null;
+    },
+  ) {
+    return callGlobal<{ status: string }>(`global-consultation-types/${globalCtypeId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateGlobalConsultationType(globalCtypeId: number, branchId: number) {
+    return callGlobal<{ status: string }>(
+      `global-consultation-types/${globalCtypeId}?branch_id=${branchId}`,
+      { method: 'DELETE' },
+    );
   },
 
   assignHqDepartmentToBranch(input: {

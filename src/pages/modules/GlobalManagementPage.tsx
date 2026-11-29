@@ -49,16 +49,23 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
   const { user } = useAuth();
   const { notify } = useToast();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isBranchAdmin = user?.role === 'ADMIN' && Boolean(user?.branch_id);
+  const hasManagementAccess = isSuperAdmin || isBranchAdmin;
+  const assignedBranchIdStr = isBranchAdmin && user?.branch_id ? String(user.branch_id) : '';
 
   const [network, setNetwork] = useState<GlobalNetworkPayload | null>(null);
   const [coreDepts, setCoreDepts] = useState<Department[]>([]);
   const [coreDoctors, setCoreDoctors] = useState<Doctor[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<ManagementTab>('branches');
+  const [activeTab, setActiveTab] = useState<ManagementTab>(
+    user?.role === 'ADMIN' ? 'departments' : 'branches',
+  );
   const [search, setSearch] = useState('');
   const [filterCountryId, setFilterCountryId] = useState('ALL');
   const [filterStateId, setFilterStateId] = useState('ALL');
-  const [filterBranchId, setFilterBranchId] = useState('ALL');
+  const [filterBranchId, setFilterBranchId] = useState(
+    user?.role === 'ADMIN' && user?.branch_id ? String(user.branch_id) : 'ALL',
+  );
 
   // Active create modal
   const [createModal, setCreateModal] = useState<
@@ -161,14 +168,53 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     void loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    if (!isBranchAdmin || !assignedBranchIdStr) return;
+    setFilterBranchId(assignedBranchIdStr);
+    if (
+      activeTab === 'countries' ||
+      activeTab === 'states' ||
+      activeTab === 'cities' ||
+      activeTab === 'branches'
+    ) {
+      setActiveTab('departments');
+    }
+  }, [isBranchAdmin, assignedBranchIdStr, activeTab]);
+
   const countries = network?.countries ?? [];
   const states = network?.states ?? [];
   const cities = network?.cities ?? [];
   const branches = network?.branches ?? [];
   const globalDepartments = network?.global_departments ?? [];
   const globalDoctors = network?.global_doctors ?? [];
+  const manageableBranches = useMemo(
+    () =>
+      isBranchAdmin && user?.branch_id
+        ? branches.filter((b) => Number(b.branch_id) === Number(user.branch_id))
+        : branches,
+    [branches, isBranchAdmin, user?.branch_id],
+  );
+  const assignedBranchObj = useMemo(
+    () =>
+      user?.branch_id
+        ? branches.find((b) => Number(b.branch_id) === Number(user.branch_id)) || null
+        : null,
+    [branches, user?.branch_id],
+  );
 
   const openModalWithDefaults = (modal: NonNullable<typeof createModal>) => {
+    if (
+      isBranchAdmin &&
+      (modal === 'country' ||
+        modal === 'state' ||
+        modal === 'city' ||
+        modal === 'branch' ||
+        modal === 'assign-hq-dept' ||
+        modal === 'assign-hq-doc')
+    ) {
+      notify('Only the Super Admin can manage global geography or cross-branch assignments.', 'error');
+      return;
+    }
     const firstCountry = countries[0];
     const firstCountryId = firstCountry ? String(firstCountry.country_id) : '';
     const firstState = filterStatesByCountry(states, firstCountryId)[0];
@@ -177,7 +223,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       countryId: firstCountryId,
       stateId: firstStateId,
     })[0];
-    const firstBranch = branches[0];
+    const firstBranch = manageableBranches[0] || branches[0];
 
     if (modal === 'country') {
       setCountryCode('');
@@ -214,17 +260,18 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       setBrEmergency('Y');
       setBrTelehealth('Y');
     } else if (modal === 'department') {
-      setDeptBranchId(firstBranch ? String(firstBranch.branch_id) : '');
+      setDeptBranchId(assignedBranchIdStr || (firstBranch ? String(firstBranch.branch_id) : ''));
       setDeptCode('');
       setDeptName('');
       setDeptDesc('');
       setDeptFee('500');
       setDeptSpecialized('Y');
     } else if (modal === 'doctor') {
+      const branchPool = manageableBranches.length > 0 ? manageableBranches : branches;
       const branchWithDepts =
-        branches.find((b) => getBranchDepartments(globalDepartments, b.branch_id).length > 0) ||
+        branchPool.find((b) => getBranchDepartments(globalDepartments, b.branch_id).length > 0) ||
         firstBranch;
-      const bid = branchWithDepts ? String(branchWithDepts.branch_id) : '';
+      const bid = assignedBranchIdStr || (branchWithDepts ? String(branchWithDepts.branch_id) : '');
       setDocBranchId(bid);
       const bDepts = getBranchDepartments(globalDepartments, Number(bid));
       setDocDeptId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
@@ -587,12 +634,12 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     [globalDoctors, filterBranchId, q],
   );
 
-  if (!isSuperAdmin) {
+  if (!hasManagementAccess) {
     return (
       <div className="rounded-xl border border-amber-200 bg-white p-6">
-        <h2 className="text-base font-semibold text-slate-900">Super Admin Access Required</h2>
+        <h2 className="text-base font-semibold text-slate-900">Branch Governance Access Required</h2>
         <p className="mt-1 text-sm text-slate-600">
-          Adding global countries, states, cities, and branches is restricted to the Super Admin governance portal.
+          Global expansion is managed by the Super Admin, and branch-level setup is limited to assigned Branch Administrators.
         </p>
         <button
           type="button"
@@ -620,45 +667,53 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
         <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              Global Expansion &amp; Branch Governance
+              {isSuperAdmin
+                ? 'Global Expansion & Branch Governance'
+                : `Branch Clinical Setup — ${assignedBranchObj?.branch_name || user?.branch_name || 'Assigned Branch'}`}
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Provision new countries, states, cities, hospital branches, branch-distinct clinical departments, and specialist doctors inside the isolated GBR sidecar layer.
+              {isSuperAdmin
+                ? 'Provision new countries, states, cities, hospital branches, branch-distinct clinical departments, and specialist doctors inside the isolated GBR sidecar layer.'
+                : 'Manage clinical departments and specialist doctors exclusively within your assigned CarePulse hospital branch. Cross-branch and geography mutations require Super Admin.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => openModalWithDefaults('country')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-              <span>Add Country</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openModalWithDefaults('state')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-              <span>Add State</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openModalWithDefaults('city')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-              <span>Add City</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openModalWithDefaults('branch')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-800 whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Add Branch</span>
-            </button>
+            {isSuperAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openModalWithDefaults('country')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                  <span>Add Country</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openModalWithDefaults('state')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                  <span>Add State</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openModalWithDefaults('city')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                  <span>Add City</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openModalWithDefaults('branch')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-800 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Add Branch</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => openModalWithDefaults('department')}
@@ -679,15 +734,23 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
         </div>
       </section>
 
-      {/* 6 Entity Count Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      {/* Entity Count Cards */}
+      <div
+        className={`grid grid-cols-2 gap-3 ${
+          isSuperAdmin ? 'sm:grid-cols-3 lg:grid-cols-6' : 'sm:grid-cols-2'
+        }`}
+      >
         {[
-          { tab: 'countries' as const, label: 'Countries', count: countries.length, icon: Globe2 },
-          { tab: 'states' as const, label: 'States / Regions', count: states.length, icon: MapPin },
-          { tab: 'cities' as const, label: 'Cities', count: cities.length, icon: Building2 },
-          { tab: 'branches' as const, label: 'Hospital Branches', count: branches.length, icon: Hospital },
-          { tab: 'departments' as const, label: 'Branch Depts', count: globalDepartments.length, icon: Building2 },
-          { tab: 'doctors' as const, label: 'Branch Doctors', count: globalDoctors.length, icon: Stethoscope },
+          ...(isSuperAdmin
+            ? [
+                { tab: 'countries' as const, label: 'Countries', count: countries.length, icon: Globe2 },
+                { tab: 'states' as const, label: 'States / Regions', count: states.length, icon: MapPin },
+                { tab: 'cities' as const, label: 'Cities', count: cities.length, icon: Building2 },
+                { tab: 'branches' as const, label: 'Hospital Branches', count: branches.length, icon: Hospital },
+              ]
+            : []),
+          { tab: 'departments' as const, label: 'Branch Depts', count: filteredGlobalDepts.length, icon: Building2 },
+          { tab: 'doctors' as const, label: 'Branch Doctors', count: filteredGlobalDocs.length, icon: Stethoscope },
         ].map((item) => {
           const Icon = item.icon;
           const isCurrent = activeTab === item.tab;
@@ -719,14 +782,19 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
             {(
-              [
-                ['countries', 'Countries'],
-                ['states', 'States'],
-                ['cities', 'Cities'],
-                ['branches', 'Branches'],
-                ['departments', 'Branch Depts'],
-                ['doctors', 'Branch Doctors'],
-              ] as Array<[ManagementTab, string]>
+              (isSuperAdmin
+                ? [
+                    ['countries', 'Countries'],
+                    ['states', 'States'],
+                    ['cities', 'Cities'],
+                    ['branches', 'Branches'],
+                    ['departments', 'Branch Depts'],
+                    ['doctors', 'Branch Doctors'],
+                  ]
+                : [
+                    ['departments', 'Branch Depts'],
+                    ['doctors', 'Branch Doctors'],
+                  ]) as Array<[ManagementTab, string]>
             ).map(([key, label]) => (
               <button
                 key={key}
@@ -744,7 +812,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {(activeTab === 'states' || activeTab === 'cities' || activeTab === 'branches') && (
+            {isSuperAdmin && (activeTab === 'states' || activeTab === 'cities' || activeTab === 'branches') && (
               <select
                 aria-label="Filter by country"
                 value={filterCountryId}
@@ -762,7 +830,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                 ))}
               </select>
             )}
-            {(activeTab === 'cities' || activeTab === 'branches') && (
+            {isSuperAdmin && (activeTab === 'cities' || activeTab === 'branches') && (
               <select
                 aria-label="Filter by state"
                 value={filterStateId}
@@ -781,11 +849,12 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <select
                 aria-label="Filter by branch"
                 value={filterBranchId}
+                disabled={isBranchAdmin}
                 onChange={(e) => setFilterBranchId(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs disabled:bg-slate-100 disabled:text-slate-700"
               >
-                <option value="ALL">All Branches</option>
-                {branches.map((b) => (
+                {isSuperAdmin && <option value="ALL">All Branches</option>}
+                {manageableBranches.map((b) => (
                   <option key={b.branch_id} value={String(b.branch_id)}>
                     {b.branch_name} ({b.branch_code})
                   </option>
@@ -1061,14 +1130,16 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               Branch-Distinct Departments ({filteredGlobalDepts.length})
             </h3>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => openModalWithDefaults('assign-hq-dept')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Link2 className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-                <span>Assign HQ Dept</span>
-              </button>
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => openModalWithDefaults('assign-hq-dept')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                  <span>Assign HQ Dept</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => openModalWithDefaults('department')}
@@ -1124,14 +1195,16 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               Branch-Distinct Specialists ({filteredGlobalDocs.length})
             </h3>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => openModalWithDefaults('assign-hq-doc')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Link2 className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-                <span>Assign HQ Doctor</span>
-              </button>
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => openModalWithDefaults('assign-hq-doc')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                  <span>Assign HQ Doctor</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => openModalWithDefaults('doctor')}
@@ -1698,10 +1771,11 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
             <label className="block text-xs font-semibold text-slate-700">Hospital Branch</label>
             <select
               value={deptBranchId}
+              disabled={isBranchAdmin}
               onChange={(e) => setDeptBranchId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-700"
             >
-              {branches.map((b) => (
+              {manageableBranches.map((b) => (
                 <option key={b.branch_id} value={String(b.branch_id)}>
                   {b.branch_name} ({b.currency_code})
                 </option>
@@ -1796,15 +1870,16 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">Hospital Branch</label>
               <select
                 value={docBranchId}
+                disabled={isBranchAdmin}
                 onChange={(e) => {
                   const bid = e.target.value;
                   setDocBranchId(bid);
                   const bDepts = getBranchDepartments(globalDepartments, Number(bid));
                   setDocDeptId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
                 }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-700"
               >
-                {branches.map((b) => (
+                {manageableBranches.map((b) => (
                   <option key={b.branch_id} value={String(b.branch_id)}>
                     {b.branch_name} ({b.currency_code})
                   </option>

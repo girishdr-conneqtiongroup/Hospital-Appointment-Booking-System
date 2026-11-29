@@ -162,6 +162,7 @@ export function PatientBookingCalendar({
     return slots
       .filter((s) => {
         if (s.status !== 'AVAILABLE' || s.booked_patients >= s.max_patients_per_slot) return false;
+        if (isPatientRole && s.confirmed_by_doctor === 'N') return false;
         const dStr = getIsoDatePart(s.slot_date);
         if (!dStr) return false;
         if (isSlotEndExpired(dStr, s.start_time, s.end_time)) return false;
@@ -556,10 +557,10 @@ export function PatientBookingCalendar({
               <div className="my-8 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center">
                 <Stethoscope className="mx-auto h-6 w-6 text-slate-400" aria-hidden="true" />
                 <p className="mt-2 text-sm font-medium text-slate-800">
-                  No open doctor slots on {formatDisplayDate(selectedDate)}
+                  No confirmed doctor slots on {formatDisplayDate(selectedDate)}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Try another highlighted date on the calendar or switch the Department/Doctor filter.
+                  Only slots explicitly confirmed and opened by doctors appear here. Try another highlighted date or switch the Department/Doctor filter.
                 </p>
               </div>
             ) : (

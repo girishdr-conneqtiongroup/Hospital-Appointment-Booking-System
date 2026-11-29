@@ -10,8 +10,10 @@ import type {
   SlotTemplate,
 } from '../../types/opd';
 import { apiClient } from '../../services/apiClient';
+import { globalApi } from '../../services/globalApi';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { resolveHeadquartersBranch } from '../../utils/globalBranch';
 import { hasModulePermission } from '../../utils/permissions';
 import { enrichAppointments, enrichSlots, formatDisplayDate, getIsoDatePart } from '../../utils/rules';
 import {
@@ -52,7 +54,7 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [rawSlots, rawTemplates, rawAppts, docs, activeDepts, rawLeaves, shiftsRes] =
+      const [rawSlots, rawTemplates, rawAppts, docs, activeDepts, rawLeaves, shiftsRes, net] =
         await Promise.all([
           apiClient.getSlots(),
           apiClient.getSlotTemplates(),
@@ -61,14 +63,56 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
           apiClient.getDepartments(),
           apiClient.getLeaves().catch(() => [] as DoctorLeave[]),
           apiClient.getDoctorShifts().catch(() => ({ shifts: [] as DoctorShiftConfig[] })),
+          globalApi.getNetwork().catch(() => null),
         ]);
-      const depts = await apiClient.resolveDepartmentsForIds(
+      const baseDepts = await apiClient.resolveDepartmentsForIds(
         docs.map((d) => d.department_id),
         activeDepts,
       );
 
-      const joinedSlots = enrichSlots(rawSlots, rawTemplates, docs, depts);
-      const joinedAppts = enrichAppointments(rawAppts, joinedSlots, docs);
+      const hqBranch = resolveHeadquartersBranch(net?.branches || []);
+      const mergedDocs: Doctor[] = docs.map((d) => ({
+        ...d,
+        branch_id: d.branch_id ?? hqBranch?.branch_id ?? 2,
+        branch_name: d.branch_name ?? hqBranch?.branch_name ?? 'CarePulse Bengaluru Headquarters',
+        currency_code: d.currency_code ?? hqBranch?.currency_code ?? 'INR',
+      }));
+      const seenDocIds = new Set(mergedDocs.map((d) => d.doctor_id));
+      for (const gd of net?.global_doctors || []) {
+        if (gd.is_active === 'N' || seenDocIds.has(gd.global_doctor_id)) continue;
+        seenDocIds.add(gd.global_doctor_id);
+        mergedDocs.push({
+          doctor_id: gd.global_doctor_id,
+          department_id: gd.global_dept_id,
+          department_name: gd.department_name,
+          first_name: gd.first_name,
+          last_name: gd.last_name,
+          specialization: gd.specialization || '',
+          consultation_fee: Number(gd.local_consultation_fee || 0),
+          tele_consult_flag: gd.tele_consult_flag || 'N',
+          employment_type: (gd.employment_type as 'FULL_TIME' | 'PART_TIME') || 'FULL_TIME',
+          is_active: gd.is_active,
+          branch_id: gd.branch_id,
+          branch_name: gd.branch_name,
+          currency_code: gd.currency_code,
+        });
+      }
+
+      const mergedDepts: Department[] = [...baseDepts];
+      const seenDeptIds = new Set(mergedDepts.map((d) => d.department_id));
+      for (const gd of net?.global_departments || []) {
+        if (seenDeptIds.has(gd.global_dept_id)) continue;
+        seenDeptIds.add(gd.global_dept_id);
+        mergedDepts.push({
+          department_id: gd.global_dept_id,
+          department_name: gd.branch_name ? `${gd.department_name} (${gd.branch_name})` : gd.department_name,
+          description: gd.description,
+          is_active: gd.is_active || 'Y',
+        });
+      }
+
+      const joinedSlots = enrichSlots(rawSlots, rawTemplates, mergedDocs, mergedDepts);
+      const joinedAppts = enrichAppointments(rawAppts, joinedSlots, mergedDocs);
 
       if (isDoctor && user?.doctor_id) {
         setSlots(joinedSlots.filter((s) => s.doctor_id === user.doctor_id));
@@ -81,19 +125,24 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
         setTemplates(rawTemplates);
         setAppointments(joinedAppts);
         setLeaves(rawLeaves);
-        if (docs[0] && !calendarDoctorId) {
-          setCalendarDoctorId(docs[0].doctor_id);
-        }
+        setCalendarDoctorId((prev) => {
+          if (prev && mergedDocs.some((d) => d.doctor_id === prev)) return prev;
+          if (user?.role === 'ADMIN' && user?.branch_id) {
+            const branchDoc = mergedDocs.find((d) => Number(d.branch_id) === Number(user.branch_id));
+            if (branchDoc) return branchDoc.doctor_id;
+          }
+          return mergedDocs[0]?.doctor_id || 0;
+        });
       }
-      setDoctors(docs);
-      setDepartments(depts);
+      setDoctors(mergedDocs);
+      setDepartments(mergedDepts);
       setShifts(shiftsRes.shifts || []);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to load slots', 'error');
     } finally {
       setLoading(false);
     }
-  }, [notify, isDoctor, user?.doctor_id, calendarDoctorId]);
+  }, [notify, isDoctor, user?.doctor_id, user?.role, user?.branch_id]);
 
   useEffect(() => {
     loadData();
@@ -151,9 +200,11 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
     return doctors.filter((d) => {
       const full = `Dr. ${d.first_name} ${d.last_name}`.toLowerCase();
       const dept = (deptNameById.get(d.department_id) || '').toLowerCase();
+      const branch = (d.branch_name || '').toLowerCase();
       return (
         full.includes(q) ||
         dept.includes(q) ||
+        branch.includes(q) ||
         (d.specialization || '').toLowerCase().includes(q)
       );
     });
@@ -365,6 +416,7 @@ export function SlotsPage({ onDoctorSlotsChanged }: SlotsPageProps) {
                     <p className="mt-0.5 text-xs text-slate-500">
                       {deptNameById.get(doc.department_id) || `Dept #${doc.department_id}`}
                       {doc.specialization ? ` · ${doc.specialization}` : ''}
+                      {doc.branch_name ? ` · ${doc.branch_name}` : ''}
                     </p>
                     <p className="mt-1.5 font-mono text-[11px] font-medium text-teal-900">
                       Shift:{' '}

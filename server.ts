@@ -19,7 +19,10 @@ import type {
   Doctor,
   DoctorLeave,
   DoctorShiftConfig,
+  GlobalBranch,
+  GlobalBranchDepartment,
   GlobalBranchDoctor,
+  GlobalPayment,
   MedicalRecordEntry,
   ModuleKey,
   Patient,
@@ -59,8 +62,10 @@ import {
 import {
   ALL_CANONICAL_PERMISSIONS,
   SUPER_ADMIN_USER_ID,
+  canAdminMutateBranch,
   normalizeCanonicalPermissions,
 } from './src/utils/rbac.ts';
+import { resolveHeadquartersBranch } from './src/utils/globalBranch.ts';
 import {
   doesLoginNameMatch,
   enrichAppointments,
@@ -141,10 +146,19 @@ import {
 } from './server/clinicalStore.ts';
 import { registerFeedbackRoutes } from './server/feedbackRoutes.ts';
 import {
+  deriveGlobalOrdsBaseUrl,
   fetchGlobalBranchDoctors,
+  fetchGlobalBranchPayments,
   fetchGlobalBranchSlotsAndAppointments,
+  fetchGlobalNetworkCatalog,
   registerGlobalRoutes,
 } from './server/globalRoutes.ts';
+import {
+  findBranchAdminByEmail,
+  readGlobalSidecarStore,
+  upsertBranchAdmin,
+  writeGlobalSidecarStore,
+} from './server/globalSidecarStore.ts';
 import {
   buildGlobalDoctorProfileAdapter,
   derivePortalEmailSlug,
@@ -679,10 +693,20 @@ async function fetchOrdsJson<T>(endpoint: string, init?: RequestInit): Promise<T
 
 async function fetchOrdsItems<T>(endpoint: string): Promise<T[]> {
   const separator = endpoint.includes('?') ? '&' : '?';
-  const data = await fetchOrdsJson<{ items?: T[]; hasMore?: boolean; links?: Array<{ rel: string; href: string }> }>(
-    `${endpoint}${separator}limit=500`,
-  );
-  return Array.isArray(data.items) ? data.items : [];
+  const all: T[] = [];
+  let offset = 0;
+  for (let page = 0; page < 10; page += 1) {
+    const pageUrl =
+      offset === 0 ? `${endpoint}${separator}limit=500` : `${endpoint}${separator}limit=500&offset=${offset}`;
+    const data = await fetchOrdsJson<{ items?: T[]; hasMore?: boolean; links?: Array<{ rel: string; href: string }> }>(
+      pageUrl,
+    );
+    const items = Array.isArray(data.items) ? data.items : [];
+    all.push(...items);
+    if (!data.hasMore || items.length === 0) break;
+    offset += items.length;
+  }
+  return all;
 }
 
 let inFlightExpireHolds: Promise<number> | null = null;
@@ -1221,39 +1245,65 @@ function computePatientAgeGroup(dob?: string | null): AnalyticsVisitRecord['pati
 function loadOrSeedHistoricalAnalytics(
   doctors: Doctor[],
   departments: Department[],
+  globalContext?: {
+    branches: GlobalBranch[];
+    globalDoctors: GlobalBranchDoctor[];
+    globalDepartments: GlobalBranchDepartment[];
+  },
 ): AnalyticsVisitRecord[] {
   const docTeleMap = new Map<number, Doctor['tele_consult_flag']>(
     doctors.map((d) => [d.doctor_id, d.tele_consult_flag]),
   );
+  const hqBranch = globalContext?.branches ? resolveHeadquartersBranch(globalContext.branches) : null;
+  const hqBranchId = hqBranch?.branch_id ?? 2;
+  const hqBranchName = hqBranch?.branch_name || 'CarePulse Bengaluru Headquarters';
+  const hasGlobalContext = Boolean(globalContext?.branches?.length);
   try {
     if (fs.existsSync(HISTORICAL_ANALYTICS_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(HISTORICAL_ANALYTICS_PATH, 'utf8'));
       if (Array.isArray(parsed) && parsed.length > 0) {
         const records = parsed as AnalyticsVisitRecord[];
-        let needsBackfill = false;
-        const hydrated = records.map((r) => {
-          if (r.consultation_mode === 'ONLINE' || r.consultation_mode === 'FACE_TO_FACE') {
-            return r;
+        const hasMultiCountry = records.some((r) => r.country_code && r.country_code !== 'IN');
+        if (!hasGlobalContext || hasMultiCountry) {
+          let needsBackfill = false;
+          const hydrated = records.map((r) => {
+            const withMode =
+              r.consultation_mode === 'ONLINE' || r.consultation_mode === 'FACE_TO_FACE'
+                ? r
+                : (() => {
+                    needsBackfill = true;
+                    return {
+                      ...r,
+                      consultation_mode: deriveDeterministicConsultationMode(
+                        r.id,
+                        docTeleMap.get(r.doctor_id),
+                      ),
+                    };
+                  })();
+            if (!withMode.country_code || !withMode.branch_name) {
+              needsBackfill = true;
+              return {
+                ...withMode,
+                country_code: withMode.country_code || 'IN',
+                country_name: withMode.country_name || 'India',
+                branch_id: withMode.branch_id ?? hqBranchId,
+                branch_name: withMode.branch_name || hqBranchName,
+                currency_code: withMode.currency_code || 'INR',
+              };
+            }
+            return withMode;
+          });
+          if (needsBackfill) {
+            fs.writeFileSync(HISTORICAL_ANALYTICS_PATH, JSON.stringify(hydrated, null, 2), 'utf8');
           }
-          needsBackfill = true;
-          return {
-            ...r,
-            consultation_mode: deriveDeterministicConsultationMode(
-              r.id,
-              docTeleMap.get(r.doctor_id),
-            ),
-          };
-        });
-        if (needsBackfill) {
-          fs.writeFileSync(HISTORICAL_ANALYTICS_PATH, JSON.stringify(hydrated, null, 2), 'utf8');
+          return hydrated;
         }
-        return hydrated;
       }
     }
   } catch {
     // Regenerate seed if unreadable
   }
-  const seeded = generateHistoricalAnalyticsSeed(doctors, departments);
+  const seeded = generateHistoricalAnalyticsSeed(doctors, departments, globalContext);
   fs.mkdirSync(SHIFT_STORE_DIR, { recursive: true });
   fs.writeFileSync(HISTORICAL_ANALYTICS_PATH, JSON.stringify(seeded, null, 2), 'utf8');
   return seeded;
@@ -1371,6 +1421,16 @@ function writeShiftStore(data: ShiftStoreData): void {
     JSON.stringify({ ...data, opened_slots_initialized: true }, null, 2),
     'utf8',
   );
+}
+
+function recordOpenedSlotKey(doctorId: number, slotDate: string, startTime: string): void {
+  if (!doctorId || !slotDate || !startTime) return;
+  const store = readShiftStore();
+  const key = makeSlotKey(doctorId, slotDate, startTime);
+  if (!store.opened_slot_keys.includes(key)) {
+    store.opened_slot_keys.push(key);
+    writeShiftStore(store);
+  }
 }
 
 let slotTemplatesMissingUntilMs = 0;
@@ -1522,6 +1582,7 @@ async function syncShiftToOracleTemplates(
   durationMins: number,
   workingDays: string[],
 ): Promise<void> {
+  if (doctorId >= 2001) return;
   if (Date.now() < slotTemplatesMissingUntilMs) {
     return;
   }
@@ -2120,6 +2181,22 @@ async function startServer() {
       let currencyCode: string | null = managedMatch.currency_code ?? null;
       let portalScope: 'HQ' | 'GLOBAL_BRANCH' | undefined = managedMatch.portal_scope;
 
+      if (managedMatch.role === 'ADMIN' && !branchId) {
+        const ba = findBranchAdminByEmail(emailInput);
+        if (ba) {
+          branchId = ba.branch_id;
+          branchName = ba.branch_name ?? null;
+          currencyCode = ba.currency_code ?? null;
+          portalScope = ba.branch_code === 'IN-BLR-HQ' ? 'HQ' : 'GLOBAL_BRANCH';
+        } else {
+          const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+          const hqBranch = catalog ? resolveHeadquartersBranch(catalog.branches) : null;
+          branchId = hqBranch?.branch_id ?? 2;
+          branchName = hqBranch?.branch_name ?? 'CarePulse Bengaluru Headquarters';
+          currencyCode = hqBranch?.currency_code ?? 'INR';
+          portalScope = 'HQ';
+        }
+      }
       if (managedMatch.role === 'DOCTOR') {
         try {
           const [doctors, globalDoctors, departments] = await Promise.all([
@@ -2219,6 +2296,7 @@ async function startServer() {
           doctors,
           globalDoctors,
           patients,
+          readGlobalSidecarStore().branch_admins,
         );
         const dirMatch = directory.find((u) => u.email.toLowerCase() === emailInput);
         const pat = patients.find((p) => (p.email || '').trim().toLowerCase() === emailInput);
@@ -2333,7 +2411,13 @@ async function startServer() {
         const resolvedViaOverride = Boolean(
           store.user_role_overrides[normalizeUserKey(candidate.email, candidate.user_id)],
         );
-        if (candidate.role === 'ADMIN' && !isSingleAdminUser(candidate) && !resolvedViaOverride) {
+        const branchAdminMatch = findBranchAdminByEmail(candidate.email || emailInput);
+        if (
+          candidate.role === 'ADMIN' &&
+          !isSingleAdminUser(candidate) &&
+          !resolvedViaOverride &&
+          !branchAdminMatch
+        ) {
           recordRbacAuditLog({
             actor_user_id: candidate.user_id,
             actor_name: candidate.full_name,
@@ -2350,6 +2434,21 @@ async function startServer() {
             message: `Unrecognized Administrator account. Only authorized Hospital Admins may sign in.`,
           });
           return;
+        }
+        if (candidate.role === 'ADMIN') {
+          if (branchAdminMatch) {
+            candidate.branch_id = branchAdminMatch.branch_id;
+            candidate.branch_name = branchAdminMatch.branch_name ?? null;
+            candidate.currency_code = branchAdminMatch.currency_code ?? null;
+            candidate.portal_scope = branchAdminMatch.branch_code === 'IN-BLR-HQ' ? 'HQ' : 'GLOBAL_BRANCH';
+          } else if (isSingleAdminUser(candidate)) {
+            const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+            const hqBranch = catalog ? resolveHeadquartersBranch(catalog.branches) : null;
+            candidate.branch_id = hqBranch?.branch_id ?? 2;
+            candidate.branch_name = hqBranch?.branch_name ?? 'CarePulse Bengaluru Headquarters';
+            candidate.currency_code = hqBranch?.currency_code ?? 'INR';
+            candidate.portal_scope = 'HQ';
+          }
         }
 
         if (!doesLoginNameMatch(fullNameInput, candidate.full_name, candidate.role)) {
@@ -2475,6 +2574,31 @@ async function startServer() {
     let resolvedDoctor: Doctor | undefined;
     let resolvedGlobalDoctor: GlobalBranchDoctor | undefined;
     let resolvedPatient: Patient | undefined;
+    let resolvedBranchAdmin = findBranchAdminByEmail(emailInput);
+
+    if (!matched && ordsUnavailableOrNotFound) {
+      const defaultAdminPw = process.env.DEMO_ADMIN_PASSWORD || 'Admin@123';
+      if (
+        resolvedBranchAdmin &&
+        password === defaultAdminPw &&
+        doesLoginNameMatch(fullNameInput, resolvedBranchAdmin.full_name, 'ADMIN')
+      ) {
+        matched = {
+          user_id: resolvedBranchAdmin.user_id ?? resolvedBranchAdmin.branch_admin_id,
+          username: resolvedBranchAdmin.username || emailInput.split('@')[0],
+          email: emailInput,
+          password,
+          full_name: resolvedBranchAdmin.full_name,
+          role: 'ADMIN',
+        };
+        const latestStore = readRbacStore();
+        if (!latestStore.password_overrides[emailInput]) {
+          latestStore.password_overrides[emailInput] = hashPasswordScrypt(password);
+          latestStore.user_statuses[emailInput] = latestStore.user_statuses[emailInput] || 'ACTIVE';
+          writeRbacStore(latestStore);
+        }
+      }
+    }
 
     if (!matched && ordsUnavailableOrNotFound) {
       try {
@@ -2608,15 +2732,28 @@ async function startServer() {
     let departmentId: number | null = resolvedGlobalDoctor?.global_dept_id ?? null;
     let departmentName: string | null = resolvedGlobalDoctor?.department_name ?? null;
     let specialization: string | null = resolvedGlobalDoctor?.specialization ?? null;
-    let branchId: number | null = resolvedGlobalDoctor?.branch_id ?? null;
-    let branchName: string | null = resolvedGlobalDoctor?.branch_name ?? null;
-    let currencyCode: string | null = resolvedGlobalDoctor?.currency_code ?? null;
+    let branchId: number | null = resolvedGlobalDoctor?.branch_id ?? resolvedBranchAdmin?.branch_id ?? null;
+    let branchName: string | null = resolvedGlobalDoctor?.branch_name ?? resolvedBranchAdmin?.branch_name ?? null;
+    let currencyCode: string | null = resolvedGlobalDoctor?.currency_code ?? resolvedBranchAdmin?.currency_code ?? null;
     let portalScope: 'HQ' | 'GLOBAL_BRANCH' | undefined = resolvedGlobalDoctor
       ? 'GLOBAL_BRANCH'
-      : matched.role === 'DOCTOR'
-        ? 'HQ'
-        : undefined;
+      : resolvedBranchAdmin
+        ? resolvedBranchAdmin.branch_code === 'IN-BLR-HQ'
+          ? 'HQ'
+          : 'GLOBAL_BRANCH'
+        : matched.role === 'DOCTOR' || matched.role === 'ADMIN'
+          ? 'HQ'
+          : undefined;
     let fullName = matched.full_name;
+
+    if (matched.role === 'ADMIN' && !branchId) {
+      const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+      const hqBranch = catalog ? resolveHeadquartersBranch(catalog.branches) : null;
+      branchId = hqBranch?.branch_id ?? 2;
+      branchName = hqBranch?.branch_name ?? 'CarePulse Bengaluru Headquarters';
+      currencyCode = hqBranch?.currency_code ?? 'INR';
+      portalScope = 'HQ';
+    }
 
     try {
       if (matched.role === 'DOCTOR' && !resolvedGlobalDoctor) {
@@ -2672,10 +2809,10 @@ async function startServer() {
       branch_name: branchName,
       currency_code: currencyCode,
       portal_scope: portalScope,
-      auth_mode: resolvedDoctor || resolvedGlobalDoctor || resolvedPatient ? 'ords' : 'bridge',
+      auth_mode: resolvedDoctor || resolvedGlobalDoctor || resolvedPatient || resolvedBranchAdmin ? 'ords' : 'bridge',
     };
 
-    if (user.role === 'ADMIN' && !isSingleAdminUser(user)) {
+    if (user.role === 'ADMIN' && !isSingleAdminUser(user) && !resolvedBranchAdmin) {
       recordRbacAuditLog({
         actor_user_id: user.user_id,
         actor_name: user.full_name,
@@ -2943,6 +3080,7 @@ async function startServer() {
         payments,
         tokenQueue,
         utilisation,
+        globalCatalog,
       ] = await Promise.all([
         fetchOrdsItems<Department>('departments/'),
         fetchOrdsItems<Doctor>('doctors'),
@@ -2955,6 +3093,7 @@ async function startServer() {
         user.role === 'PATIENT'
           ? Promise.resolve([] as UtilisationReportRow[])
           : fetchOrdsItems<UtilisationReportRow>('reports/utilisation'),
+        fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
       ]);
 
       let rawAppointments = initialRawAppointments;
@@ -3045,8 +3184,15 @@ async function startServer() {
             ORDS_BASE_URL,
             globalBranchDoc.branch_id,
           );
+          const openedGlobalSet = new Set(shiftStore.opened_slot_keys);
           const matchingGlobalSlots: Slot[] = globalData.slots
-            .filter((s) => Number(s.doctor_id) === globalBranchDoc!.global_doctor_id)
+            .filter((s) => {
+              if (Number(s.doctor_id) !== globalBranchDoc!.global_doctor_id) return false;
+              if (s.booked_patients > 0 || s.status === 'SOLD_OUT') return true;
+              if (s.status !== 'AVAILABLE') return false;
+              if (s.confirmed_by_doctor === 'Y') return true;
+              return openedGlobalSet.has(makeSlotKey(globalBranchDoc!.global_doctor_id, s.slot_date, s.start_time));
+            })
             .map((s) => ({
               slot_id: s.slot_id,
               doctor_id: s.doctor_id,
@@ -3082,12 +3228,9 @@ async function startServer() {
               department_name: a.department_name,
               consultation_fee: globalBranchDoc!.local_consultation_fee,
             }));
-          if (matchingGlobalSlots.length > 0) {
-            scopedSlots = matchingGlobalSlots;
-          }
-          if (matchingGlobalAppts.length > 0) {
-            scopedAppointments = matchingGlobalAppts;
-          }
+          // Isolate global branch doctor dashboard cleanly (even when 0 slots/appointments)
+          scopedSlots = matchingGlobalSlots;
+          scopedAppointments = matchingGlobalAppts;
         }
 
         doctorAllSlots = scopedSlots;
@@ -3130,7 +3273,7 @@ async function startServer() {
           );
         }
       } else {
-        allDoctorShifts = doctors.map((d) =>
+        const hqShifts = doctors.map((d) =>
           resolveDoctorShift(
             d.doctor_id,
             templates,
@@ -3138,6 +3281,17 @@ async function startServer() {
             shiftStore,
           ),
         );
+        const globalDocShifts = (globalCatalog?.globalDoctors || [])
+          .filter((gd) => gd.is_active !== 'N')
+          .map((gd) =>
+            resolveDoctorShift(
+              gd.global_doctor_id,
+              templates,
+              `Dr. ${gd.first_name} ${gd.last_name}`,
+              shiftStore,
+            ),
+          );
+        allDoctorShifts = [...hqShifts, ...globalDocShifts];
         const todaysOrUpcoming = enrichedSlots.filter(
           (s) =>
             getIsoDatePart(s.slot_date) >= todayIso &&
@@ -3277,16 +3431,29 @@ async function startServer() {
     };
 
     try {
-      const [departments, doctors, rawPatients, rawAppointments, rawSlots, templates, payments] =
-        await Promise.all([
-          fetchOrdsItems<Department>('departments/'),
-          fetchOrdsItems<Doctor>('doctors'),
-          fetchOrdsItems<Patient>('patients'),
-          fetchOrdsItems<Appointment>('appointments'),
-          fetchOrdsItems<Slot>('slots'),
-          fetchSlotTemplatesSafe(),
-          fetchOrdsItems<Payment>('payments'),
-        ]);
+      const [
+        departments,
+        doctors,
+        rawPatients,
+        rawAppointments,
+        rawSlots,
+        templates,
+        payments,
+        globalCatalog,
+        globalSlotsAppts,
+        globalPayments,
+      ] = await Promise.all([
+        fetchOrdsItems<Department>('departments/'),
+        fetchOrdsItems<Doctor>('doctors'),
+        fetchOrdsItems<Patient>('patients'),
+        fetchOrdsItems<Appointment>('appointments'),
+        fetchOrdsItems<Slot>('slots'),
+        fetchSlotTemplatesSafe(),
+        fetchOrdsItems<Payment>('payments'),
+        fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
+        fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL).catch(() => ({ slots: [], appointments: [] })),
+        fetchGlobalBranchPayments(ORDS_BASE_URL).catch(() => [] as GlobalPayment[]),
+      ]);
 
       const activeDeptIds = new Set(departments.map((d) => d.department_id));
       const missingDeptIds = Array.from(
@@ -3328,7 +3495,20 @@ async function startServer() {
         }
       }
 
-      const historicalRecords = loadOrSeedHistoricalAnalytics(doctors, allDepartments);
+      const hqBranch = globalCatalog ? resolveHeadquartersBranch(globalCatalog.branches) : null;
+      const hqBranchId = hqBranch?.branch_id ?? 2;
+      const hqBranchName = hqBranch?.branch_name || 'CarePulse Bengaluru Headquarters';
+      const historicalRecords = loadOrSeedHistoricalAnalytics(
+        doctors,
+        allDepartments,
+        globalCatalog
+          ? {
+              branches: globalCatalog.branches,
+              globalDoctors: globalCatalog.globalDoctors,
+              globalDepartments: globalCatalog.globalDepartments,
+            }
+          : undefined,
+      );
       const now = new Date();
       const pendingOutcomes: PendingOutcomeItem[] = [];
       const liveRecords: AnalyticsVisitRecord[] = [];
@@ -3349,7 +3529,6 @@ async function startServer() {
           a.patient_name || (pat ? `${pat.first_name} ${pat.last_name}` : `Patient #${a.patient_id}`);
 
         if (a.status === 'HELD') {
-          // Holds are provisional and not completed consultations
           continue;
         }
 
@@ -3358,7 +3537,6 @@ async function startServer() {
             ? isSlotEndExpired(a.slot_date, a.start_time, a.end_time, now, HOSPITAL_TIMEZONE)
             : visitDate < getServerTodayIso();
           if (slotEnded) {
-            // Past confirmed visit still awaiting explicit doctor COMPLETED / NO_SHOW confirmation
             pendingOutcomes.push({
               appointment_id: a.appointment_id,
               appointment_ref: a.appointment_ref,
@@ -3371,7 +3549,6 @@ async function startServer() {
               end_time: a.end_time || '',
             });
           }
-          // Do not inject unverified or future CONFIRMED bookings into completed/no-show analytics
           continue;
         }
 
@@ -3405,12 +3582,101 @@ async function startServer() {
           patient_age_group: computePatientAgeGroup(pat?.date_of_birth),
           city: normalizeRegionText(pat?.city) || 'Unspecified',
           locality: normalizeRegionText(pat?.locality) || 'Unspecified',
+          country_code: 'IN',
+          country_name: 'India',
+          branch_id: hqBranchId,
+          branch_name: hqBranchName,
+          currency_code: 'INR',
+          local_amount: allowedSections.revenue ? amount : 0,
           status: a.status,
           booking_source: a.booking_source === 'WALK_IN' ? 'WALK_IN' : 'ONLINE',
           consultation_mode: a.consultation_mode === 'ONLINE' ? 'ONLINE' : 'FACE_TO_FACE',
           rescheduled_from_id: a.rescheduled_from_id ?? null,
           payment_method: allowedSections.revenue ? paymentMethod : 'UNPAID',
           amount: allowedSections.revenue ? amount : 0,
+        });
+      }
+
+      // Append live global branch visits
+      const branchById = new Map((globalCatalog?.branches || []).map((b) => [Number(b.branch_id), b]));
+      const gdocById = new Map((globalCatalog?.globalDoctors || []).map((d) => [Number(d.global_doctor_id), d]));
+      const gpayByApptId = new Map<number, GlobalPayment>();
+      for (const gp of globalPayments) {
+        if (gp.status === 'SUCCESS') gpayByApptId.set(gp.appointment_id, gp);
+      }
+
+      for (const ga of globalSlotsAppts.appointments) {
+        if (ga.status === 'HELD') continue;
+        const br = branchById.get(Number(ga.branch_id));
+        const gd = gdocById.get(Number(ga.doctor_id));
+        const gp = gpayByApptId.get(ga.appointment_id);
+        const visitDate = getIsoDatePart(ga.slot_date || ga.created_on) || getServerTodayIso();
+        const deptName = ga.department_name || gd?.department_name || 'Global OPD';
+        const docName = ga.doctor_name || (gd ? `Dr. ${gd.first_name} ${gd.last_name}` : `Doctor #${ga.doctor_id}`);
+
+        if (ga.status === 'CONFIRMED') {
+          const slotEnded = ga.slot_date
+            ? isSlotEndExpired(ga.slot_date, ga.start_time, ga.end_time, now, br?.timezone_iana || HOSPITAL_TIMEZONE)
+            : visitDate < getServerTodayIso();
+          if (slotEnded) {
+            pendingOutcomes.push({
+              appointment_id: ga.appointment_id,
+              appointment_ref: ga.appointment_ref,
+              doctor_id: ga.doctor_id,
+              doctor_name: docName,
+              department_name: deptName,
+              patient_name: ga.patient_name || `Patient #${ga.patient_id}`,
+              slot_date: visitDate,
+              start_time: ga.start_time || '',
+              end_time: ga.end_time || '',
+            });
+          }
+          continue;
+        }
+
+        const fx = br?.fx_rate_to_inr ?? 1;
+        const localAmt = gp
+          ? Number(gp.local_amount || 0)
+          : ga.status === 'COMPLETED'
+            ? Number(gd?.local_consultation_fee || 0)
+            : 0;
+        const inrAmt = gp?.base_inr_amount ?? Math.round(localAmt * fx * 100) / 100;
+        const rawMethod = String(gp?.payment_method || '').trim().toUpperCase();
+        const paymentMethod: AnalyticsVisitRecord['payment_method'] = gp
+          ? rawMethod === 'UPI' || rawMethod === 'CARD' || rawMethod === 'CASH' || rawMethod === 'NETBANKING'
+            ? rawMethod
+            : 'CARD'
+          : 'UNPAID';
+
+        liveRecords.push({
+          id: `GLIVE-${ga.appointment_id}`,
+          source: 'LIVE',
+          visit_date: visitDate,
+          visit_month: visitDate.slice(0, 7),
+          start_time: ga.start_time || '09:00',
+          doctor_id: ga.doctor_id,
+          doctor_name: docName,
+          department_id: ga.department_id,
+          department_name: deptName,
+          specialization: gd?.specialization || 'Specialist Care',
+          patient_id: ga.patient_id,
+          patient_name: ga.patient_name || `Patient #${ga.patient_id}`,
+          patient_gender: 'UNKNOWN',
+          patient_age_group: '19-35',
+          city: br?.city || 'Global',
+          locality: br?.city || 'Branch Hub',
+          country_code: br?.country_code || 'INTL',
+          country_name: br?.country_name || 'Global',
+          branch_id: br?.branch_id ?? ga.branch_id,
+          branch_name: br?.branch_name || ga.branch_name || 'CarePulse Global Branch',
+          currency_code: br?.currency_code || ga.currency_code || 'INR',
+          local_amount: allowedSections.revenue ? localAmt : 0,
+          status: ga.status,
+          booking_source: ga.booking_source === 'WALK_IN' ? 'WALK_IN' : 'ONLINE',
+          consultation_mode: ga.consultation_mode === 'ONLINE' ? 'ONLINE' : 'FACE_TO_FACE',
+          rescheduled_from_id: null,
+          payment_method: allowedSections.revenue ? paymentMethod : 'UNPAID',
+          amount: allowedSections.revenue ? inrAmt : 0,
         });
       }
 
@@ -3423,7 +3689,7 @@ async function startServer() {
 
       const sanitizedHistorical = allowedSections.revenue
         ? historicalRecords
-        : historicalRecords.map((r) => ({ ...r, amount: 0, payment_method: 'UNPAID' as const }));
+        : historicalRecords.map((r) => ({ ...r, amount: 0, local_amount: 0, payment_method: 'UNPAID' as const }));
 
       const records = [...liveRecords, ...sanitizedHistorical].sort((a, b) =>
         b.visit_date.localeCompare(a.visit_date),
@@ -3782,8 +4048,9 @@ async function startServer() {
         return;
       }
 
-      const [doctors, templates, hydratedStore] = await Promise.all([
-        fetchOrdsItems<Doctor>('doctors'),
+      const [doctors, globalDoctors, templates, hydratedStore] = await Promise.all([
+        fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+        fetchGlobalBranchDoctors(ORDS_BASE_URL),
         fetchSlotTemplatesSafe(),
         loadShiftStoreHydrated(),
       ]);
@@ -3797,7 +4064,14 @@ async function startServer() {
       }
 
       const doc = doctors.find((d) => d.doctor_id === user.doctor_id);
-      const doctorName = doc ? `Dr. ${doc.first_name} ${doc.last_name}` : user.full_name;
+      const gdoc = !doc
+        ? globalDoctors.find((gd) => gd.global_doctor_id === user.doctor_id)
+        : undefined;
+      const doctorName = doc
+        ? `Dr. ${doc.first_name} ${doc.last_name}`
+        : gdoc
+          ? `Dr. ${gdoc.first_name} ${gdoc.last_name}`
+          : user.full_name;
       const nowIso = new Date().toISOString();
 
       await syncShiftToOracleTemplates(user.doctor_id, sessions, durationMins, workingDaysRaw);
@@ -3872,8 +4146,9 @@ async function startServer() {
         return;
       }
 
-      const [doctors, templates, hydratedStore] = await Promise.all([
-        fetchOrdsItems<Doctor>('doctors'),
+      const [doctors, globalDoctors, templates, hydratedStore] = await Promise.all([
+        fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
+        fetchGlobalBranchDoctors(ORDS_BASE_URL),
         fetchSlotTemplatesSafe(),
         loadShiftStoreHydrated(),
       ]);
@@ -3889,7 +4164,14 @@ async function startServer() {
       }
 
       const doc = doctors.find((d) => d.doctor_id === user.doctor_id);
-      const doctorName = doc ? `Dr. ${doc.first_name} ${doc.last_name}` : user.full_name;
+      const gdoc = !doc
+        ? globalDoctors.find((gd) => gd.global_doctor_id === user.doctor_id)
+        : undefined;
+      const doctorName = doc
+        ? `Dr. ${doc.first_name} ${doc.last_name}`
+        : gdoc
+          ? `Dr. ${gdoc.first_name} ${gdoc.last_name}`
+          : user.full_name;
       const currentShift = resolveDoctorShift(user.doctor_id, templates, doctorName, hydratedStore);
 
       const changeReq: ShiftChangeRequest = {
@@ -4122,12 +4404,17 @@ async function startServer() {
     }
 
     try {
-      const [templates, existingSlots, leaves] = await Promise.all([
+      const [templates, existingSlots, leaves, globalCatalog] = await Promise.all([
         fetchSlotTemplatesSafe(),
-        fetchOrdsItems<Slot>('slots'),
+        fetchOrdsItems<Slot>('slots').catch(() => [] as Slot[]),
         fetchOrdsItems<DoctorLeave>('leaves').catch(() => [] as DoctorLeave[]),
+        fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
       ]);
 
+      const globalDoc = (globalCatalog?.globalDoctors || []).find(
+        (gd) => gd.global_doctor_id === targetDoctorId,
+      );
+      const isGlobalDoc = Boolean(globalDoc) || targetDoctorId >= 2001;
       const [store, hydratedShiftStore] = [readShiftStore(), await loadShiftStoreHydrated()];
       const openedSet = new Set(store.opened_slot_keys);
 
@@ -4136,65 +4423,156 @@ async function startServer() {
       const fallbackEnd = shift.sessions[0]?.end_time || '17:00';
       const fallbackDur = shift.slot_duration_mins || 30;
 
-      const tmplDoctorMap = buildTemplateDoctorMap(templates, hydratedShiftStore);
-      const docExistingSlots = existingSlots.filter(
-        (s) => resolveSlotDoctorId(s, tmplDoctorMap) === targetDoctorId,
-      );
-
       let createdCount = 0;
       let skippedCount = 0;
 
-      for (const reqSlot of requestedSlots) {
-        if (isDateCoveredByApprovedLeave(reqSlot.slot_date, leaves, targetDoctorId)) {
-          res.status(400).json({
-            status: 'error',
-            message: `Cannot confirm slots on ${reqSlot.slot_date}: doctor has an approved leave.`,
-          });
-          return;
-        }
+      if (isGlobalDoc) {
+        const globalBranchId = globalDoc?.branch_id ?? user.branch_id ?? 1;
+        const globalDeptId = globalDoc?.global_dept_id ?? user.department_id ?? 1001;
+        const branchMeta = (globalCatalog?.branches || []).find((b) => b.branch_id === globalBranchId);
+        const deptMeta = (globalCatalog?.globalDepartments || []).find((d) => d.global_dept_id === globalDeptId);
+        const globalData = await fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL, globalBranchId);
+        const existingGlobalSlots = globalData.slots.filter((s) => Number(s.doctor_id) === targetDoctorId);
+        const globalStore = readGlobalSidecarStore();
+        const globalOrdsBase = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
 
-        const slotKey = makeSlotKey(targetDoctorId, reqSlot.slot_date, reqSlot.start_time);
-        const alreadyInOracle = docExistingSlots.some(
-          (s) =>
-            getIsoDatePart(s.slot_date) === reqSlot.slot_date &&
-            s.start_time === reqSlot.start_time &&
-            s.status !== 'CANCELLED',
-        );
-        if (alreadyInOracle) {
-          if (!openedSet.has(slotKey)) {
-            openedSet.add(slotKey);
-            createdCount += 1;
-          } else {
-            skippedCount += 1;
+        for (const reqSlot of requestedSlots) {
+          if (isDateCoveredByApprovedLeave(reqSlot.slot_date, leaves, targetDoctorId)) {
+            res.status(400).json({
+              status: 'error',
+              message: `Cannot confirm slots on ${reqSlot.slot_date}: doctor has an approved leave.`,
+            });
+            return;
           }
-          continue;
+          const slotKey = makeSlotKey(targetDoctorId, reqSlot.slot_date, reqSlot.start_time);
+          const alreadyExists = existingGlobalSlots.some(
+            (s) =>
+              getIsoDatePart(s.slot_date) === reqSlot.slot_date &&
+              s.start_time === reqSlot.start_time &&
+              s.status !== 'CANCELLED',
+          );
+          if (alreadyExists) {
+            if (!openedSet.has(slotKey)) {
+              openedSet.add(slotKey);
+              createdCount += 1;
+            } else {
+              skippedCount += 1;
+            }
+            continue;
+          }
+
+          let newSlotId = globalStore.global_slots.reduce((m, s) => Math.max(m, s.slot_id || 90000), 90000) + 1;
+          try {
+            const ordsRes = await fetch(`${globalOrdsBase}/global-slots`, {
+              method: 'POST',
+              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                branch_id: globalBranchId,
+                global_doctor_id: targetDoctorId,
+                slot_date: reqSlot.slot_date,
+                start_time: reqSlot.start_time,
+                end_time: reqSlot.end_time,
+                max_patients_per_slot: reqSlot.max_patients_per_slot || 1,
+                confirmed_by_doctor: 'Y',
+              }),
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (ordsRes.ok) {
+              const ordsBody = (await ordsRes.json().catch(() => ({}))) as { slot_id?: number; id?: number };
+              if (ordsBody.slot_id || ordsBody.id) {
+                newSlotId = Number(ordsBody.slot_id || ordsBody.id);
+              }
+            }
+          } catch {
+            // Persist in global sidecar store seamlessly
+          }
+
+          const newGlobalSlot = {
+            slot_id: newSlotId,
+            branch_id: globalBranchId,
+            branch_code: branchMeta?.branch_code || globalDoc?.branch_code || `BR-${globalBranchId}`,
+            branch_name: branchMeta?.branch_name || globalDoc?.branch_name || user.branch_name || 'Global Branch',
+            branch_timezone: branchMeta?.timezone_iana || HOSPITAL_TIMEZONE,
+            currency_code: branchMeta?.currency_code || globalDoc?.currency_code || 'USD',
+            country_code: branchMeta?.country_code || 'INTL',
+            country_name: branchMeta?.country_name || 'Global',
+            branch_resolution: 'LINKED' as const,
+            doctor_id: targetDoctorId,
+            doctor_name: globalDoc ? `Dr. ${globalDoc.first_name} ${globalDoc.last_name}` : user.full_name,
+            department_id: globalDeptId,
+            department_name: deptMeta?.department_name || globalDoc?.department_name || user.department_name || 'OPD',
+            slot_date: reqSlot.slot_date,
+            start_time: reqSlot.start_time,
+            end_time: reqSlot.end_time,
+            max_patients_per_slot: reqSlot.max_patients_per_slot || 1,
+            booked_patients: 0,
+            status: 'AVAILABLE' as const,
+            confirmed_by_doctor: 'Y' as const,
+          };
+          globalStore.global_slots.push(newGlobalSlot);
+          existingGlobalSlots.push(newGlobalSlot);
+          openedSet.add(slotKey);
+          createdCount += 1;
         }
+        writeGlobalSidecarStore(globalStore);
+      } else {
+        const tmplDoctorMap = buildTemplateDoctorMap(templates, hydratedShiftStore);
+        const docExistingSlots = existingSlots.filter(
+          (s) => resolveSlotDoctorId(s, tmplDoctorMap) === targetDoctorId,
+        );
 
-        const created = await createOracleSlotForDoctor({
-          doctorId: targetDoctorId,
-          slotDate: reqSlot.slot_date,
-          startTime: reqSlot.start_time,
-          endTime: reqSlot.end_time,
-          maxPatientsPerSlot: reqSlot.max_patients_per_slot || 1,
-          fallbackStart,
-          fallbackEnd,
-          fallbackDur,
-          cachedTemplates: templates,
-        });
+        for (const reqSlot of requestedSlots) {
+          if (isDateCoveredByApprovedLeave(reqSlot.slot_date, leaves, targetDoctorId)) {
+            res.status(400).json({
+              status: 'error',
+              message: `Cannot confirm slots on ${reqSlot.slot_date}: doctor has an approved leave.`,
+            });
+            return;
+          }
 
-        docExistingSlots.push({
-          slot_id: created.slot_id ?? -Date.now(),
-          doctor_id: targetDoctorId,
-          template_id: created.template_id,
-          slot_date: reqSlot.slot_date,
-          start_time: reqSlot.start_time,
-          end_time: reqSlot.end_time,
-          max_patients_per_slot: reqSlot.max_patients_per_slot || 1,
-          booked_patients: 0,
-          status: 'AVAILABLE',
-        });
-        openedSet.add(slotKey);
-        createdCount += 1;
+          const slotKey = makeSlotKey(targetDoctorId, reqSlot.slot_date, reqSlot.start_time);
+          const alreadyInOracle = docExistingSlots.some(
+            (s) =>
+              getIsoDatePart(s.slot_date) === reqSlot.slot_date &&
+              s.start_time === reqSlot.start_time &&
+              s.status !== 'CANCELLED',
+          );
+          if (alreadyInOracle) {
+            if (!openedSet.has(slotKey)) {
+              openedSet.add(slotKey);
+              createdCount += 1;
+            } else {
+              skippedCount += 1;
+            }
+            continue;
+          }
+
+          const created = await createOracleSlotForDoctor({
+            doctorId: targetDoctorId,
+            slotDate: reqSlot.slot_date,
+            startTime: reqSlot.start_time,
+            endTime: reqSlot.end_time,
+            maxPatientsPerSlot: reqSlot.max_patients_per_slot || 1,
+            fallbackStart,
+            fallbackEnd,
+            fallbackDur,
+            cachedTemplates: templates,
+          });
+
+          docExistingSlots.push({
+            slot_id: created.slot_id ?? -Date.now(),
+            doctor_id: targetDoctorId,
+            template_id: created.template_id,
+            slot_date: reqSlot.slot_date,
+            start_time: reqSlot.start_time,
+            end_time: reqSlot.end_time,
+            max_patients_per_slot: reqSlot.max_patients_per_slot || 1,
+            booked_patients: 0,
+            status: 'AVAILABLE',
+          });
+          openedSet.add(slotKey);
+          createdCount += 1;
+        }
       }
 
       store.opened_slot_keys = Array.from(openedSet);
@@ -4258,10 +4636,11 @@ async function startServer() {
     }
 
     try {
-      const [templates, existingSlots, leaves] = await Promise.all([
+      const [templates, existingSlots, leaves, globalCatalog] = await Promise.all([
         fetchSlotTemplatesSafe(),
-        fetchOrdsItems<Slot>('slots'),
+        fetchOrdsItems<Slot>('slots').catch(() => [] as Slot[]),
         fetchOrdsItems<DoctorLeave>('leaves').catch(() => [] as DoctorLeave[]),
+        fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
       ]);
 
       if (isDateCoveredByApprovedLeave(targetDate, leaves, targetDoctorId)) {
@@ -4272,14 +4651,14 @@ async function startServer() {
         return;
       }
 
+      const globalDoc = (globalCatalog?.globalDoctors || []).find(
+        (gd) => gd.global_doctor_id === targetDoctorId,
+      );
+      const isGlobalDoc = Boolean(globalDoc) || targetDoctorId >= 2001;
       const [store, hydratedShiftStore] = [readShiftStore(), await loadShiftStoreHydrated()];
       const openedSet = new Set(store.opened_slot_keys);
       const shift = resolveDoctorShift(targetDoctorId, templates, user.full_name, hydratedShiftStore);
       const docTemplates = templates.filter((t) => t.doctor_id === targetDoctorId);
-      const tmplDoctorMap = buildTemplateDoctorMap(templates, hydratedShiftStore);
-      const docExistingSlots = existingSlots.filter(
-        (s) => resolveSlotDoctorId(s, tmplDoctorMap) === targetDoctorId,
-      );
 
       const allWindows = buildWorkingHourWindows(targetDate, docTemplates, {
         shiftConfig: shift,
@@ -4301,47 +4680,135 @@ async function startServer() {
       }
 
       let createdCount = 0;
-      for (const w of windows) {
-        const wDate = w.slot_date || targetDate;
-        const slotKey = makeSlotKey(targetDoctorId, wDate, w.start_time);
-        const exists = docExistingSlots.some(
-          (s) =>
-            getIsoDatePart(s.slot_date) === wDate &&
-            s.start_time === w.start_time &&
-            s.status !== 'CANCELLED',
-        );
-        if (exists) {
-          if (!openedSet.has(slotKey)) {
-            openedSet.add(slotKey);
-            createdCount += 1;
-          }
-          continue;
-        }
+      if (isGlobalDoc) {
+        const globalBranchId = globalDoc?.branch_id ?? user.branch_id ?? 1;
+        const globalDeptId = globalDoc?.global_dept_id ?? user.department_id ?? 1001;
+        const branchMeta = (globalCatalog?.branches || []).find((b) => b.branch_id === globalBranchId);
+        const deptMeta = (globalCatalog?.globalDepartments || []).find((d) => d.global_dept_id === globalDeptId);
+        const globalData = await fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL, globalBranchId);
+        const existingGlobalSlots = globalData.slots.filter((s) => Number(s.doctor_id) === targetDoctorId);
+        const globalStore = readGlobalSidecarStore();
+        const globalOrdsBase = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
 
-        const created = await createOracleSlotForDoctor({
-          doctorId: targetDoctorId,
-          slotDate: wDate,
-          startTime: w.start_time,
-          endTime: w.end_time,
-          maxPatientsPerSlot: 1,
-          fallbackStart: shift.sessions[0]?.start_time || '09:00',
-          fallbackEnd: shift.sessions[0]?.end_time || '17:00',
-          fallbackDur: shift.slot_duration_mins || 30,
-          cachedTemplates: templates,
-        });
-        docExistingSlots.push({
-          slot_id: created.slot_id ?? -Date.now(),
-          doctor_id: targetDoctorId,
-          template_id: created.template_id,
-          slot_date: wDate,
-          start_time: w.start_time,
-          end_time: w.end_time,
-          max_patients_per_slot: 1,
-          booked_patients: 0,
-          status: 'AVAILABLE',
-        });
-        openedSet.add(slotKey);
-        createdCount += 1;
+        for (const w of windows) {
+          const wDate = w.slot_date || targetDate;
+          const slotKey = makeSlotKey(targetDoctorId, wDate, w.start_time);
+          const exists = existingGlobalSlots.some(
+            (s) =>
+              getIsoDatePart(s.slot_date) === wDate &&
+              s.start_time === w.start_time &&
+              s.status !== 'CANCELLED',
+          );
+          if (exists) {
+            if (!openedSet.has(slotKey)) {
+              openedSet.add(slotKey);
+              createdCount += 1;
+            }
+            continue;
+          }
+
+          let newSlotId = globalStore.global_slots.reduce((m, s) => Math.max(m, s.slot_id || 90000), 90000) + 1;
+          try {
+            const ordsRes = await fetch(`${globalOrdsBase}/global-slots`, {
+              method: 'POST',
+              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                branch_id: globalBranchId,
+                global_doctor_id: targetDoctorId,
+                slot_date: wDate,
+                start_time: w.start_time,
+                end_time: w.end_time,
+                max_patients_per_slot: 1,
+                confirmed_by_doctor: 'Y',
+              }),
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (ordsRes.ok) {
+              const ordsBody = (await ordsRes.json().catch(() => ({}))) as { slot_id?: number; id?: number };
+              if (ordsBody.slot_id || ordsBody.id) {
+                newSlotId = Number(ordsBody.slot_id || ordsBody.id);
+              }
+            }
+          } catch {
+            // Persist in global sidecar store cleanly
+          }
+
+          const newGlobalSlot = {
+            slot_id: newSlotId,
+            branch_id: globalBranchId,
+            branch_code: branchMeta?.branch_code || globalDoc?.branch_code || `BR-${globalBranchId}`,
+            branch_name: branchMeta?.branch_name || globalDoc?.branch_name || user.branch_name || 'Global Branch',
+            branch_timezone: branchMeta?.timezone_iana || HOSPITAL_TIMEZONE,
+            currency_code: branchMeta?.currency_code || globalDoc?.currency_code || 'USD',
+            country_code: branchMeta?.country_code || 'INTL',
+            country_name: branchMeta?.country_name || 'Global',
+            branch_resolution: 'LINKED' as const,
+            doctor_id: targetDoctorId,
+            doctor_name: globalDoc ? `Dr. ${globalDoc.first_name} ${globalDoc.last_name}` : user.full_name,
+            department_id: globalDeptId,
+            department_name: deptMeta?.department_name || globalDoc?.department_name || user.department_name || 'OPD',
+            slot_date: wDate,
+            start_time: w.start_time,
+            end_time: w.end_time,
+            max_patients_per_slot: 1,
+            booked_patients: 0,
+            status: 'AVAILABLE' as const,
+            confirmed_by_doctor: 'Y' as const,
+          };
+          globalStore.global_slots.push(newGlobalSlot);
+          existingGlobalSlots.push(newGlobalSlot);
+          openedSet.add(slotKey);
+          createdCount += 1;
+        }
+        writeGlobalSidecarStore(globalStore);
+      } else {
+        const tmplDoctorMap = buildTemplateDoctorMap(templates, hydratedShiftStore);
+        const docExistingSlots = existingSlots.filter(
+          (s) => resolveSlotDoctorId(s, tmplDoctorMap) === targetDoctorId,
+        );
+
+        for (const w of windows) {
+          const wDate = w.slot_date || targetDate;
+          const slotKey = makeSlotKey(targetDoctorId, wDate, w.start_time);
+          const exists = docExistingSlots.some(
+            (s) =>
+              getIsoDatePart(s.slot_date) === wDate &&
+              s.start_time === w.start_time &&
+              s.status !== 'CANCELLED',
+          );
+          if (exists) {
+            if (!openedSet.has(slotKey)) {
+              openedSet.add(slotKey);
+              createdCount += 1;
+            }
+            continue;
+          }
+
+          const created = await createOracleSlotForDoctor({
+            doctorId: targetDoctorId,
+            slotDate: wDate,
+            startTime: w.start_time,
+            endTime: w.end_time,
+            maxPatientsPerSlot: 1,
+            fallbackStart: shift.sessions[0]?.start_time || '09:00',
+            fallbackEnd: shift.sessions[0]?.end_time || '17:00',
+            fallbackDur: shift.slot_duration_mins || 30,
+            cachedTemplates: templates,
+          });
+          docExistingSlots.push({
+            slot_id: created.slot_id ?? -Date.now(),
+            doctor_id: targetDoctorId,
+            template_id: created.template_id,
+            slot_date: wDate,
+            start_time: w.start_time,
+            end_time: w.end_time,
+            max_patients_per_slot: 1,
+            booked_patients: 0,
+            status: 'AVAILABLE',
+          });
+          openedSet.add(slotKey);
+          createdCount += 1;
+        }
       }
 
       store.opened_slot_keys = Array.from(openedSet);
@@ -4421,7 +4888,111 @@ async function startServer() {
 
       const targetAppt = enrichedAppts.find((a) => a.appointment_id === apptId);
       if (!targetAppt) {
-        res.status(404).json({ status: 'error', message: 'Appointment not found.' });
+        // Fallback: Check global branch appointments (GBR_GLOBAL_APPOINTMENTS + global_sidecar_store)
+        const [globalCatalog, globalData] = await Promise.all([
+          fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
+          fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL).catch(() => ({ slots: [], appointments: [] })),
+        ]);
+        const targetGlobalAppt = globalData.appointments.find((a) => a.appointment_id === apptId);
+        if (!targetGlobalAppt) {
+          res.status(404).json({ status: 'error', message: 'Appointment not found.' });
+          return;
+        }
+        if (user.role === 'PATIENT' && targetGlobalAppt.patient_id !== user.patient_id) {
+          res.status(403).json({
+            status: 'error',
+            message: 'Patients can only pay for and confirm their own appointments.',
+          });
+          return;
+        }
+        if (targetGlobalAppt.status === 'CANCELLED') {
+          res.status(400).json({
+            status: 'error',
+            message: 'Cancelled appointments cannot be paid or confirmed.',
+          });
+          return;
+        }
+        const br = globalCatalog?.branches.find((b) => b.branch_id === targetGlobalAppt.branch_id);
+        const gd = globalCatalog?.globalDoctors.find((d) => d.global_doctor_id === targetGlobalAppt.doctor_id);
+        const currCode = targetGlobalAppt.currency_code || br?.currency_code || 'USD';
+        const localAmount = Math.max(0, Number(req.body?.amount ?? gd?.local_consultation_fee ?? 0));
+        const fxRate = br?.fx_rate_to_inr ?? 1;
+        const inrEquiv = Math.round(localAmount * fxRate * 100) / 100;
+        const globalStore = readGlobalSidecarStore();
+        const paymentRef = `GPAY-${Date.now()}`;
+
+        const gApptIdx = globalStore.global_appointments.findIndex((a) => a.appointment_id === apptId);
+        if (gApptIdx >= 0) {
+          globalStore.global_appointments[gApptIdx] = {
+            ...globalStore.global_appointments[gApptIdx],
+            status: 'CONFIRMED',
+            hold_expires_at: null,
+          };
+        }
+        const nextPayId = globalStore.global_payments.reduce((m, p) => Math.max(m, p.payment_id || 95000), 95000) + 1;
+        globalStore.global_payments.push({
+          payment_id: nextPayId,
+          branch_id: targetGlobalAppt.branch_id,
+          branch_code: targetGlobalAppt.branch_code || br?.branch_code || `BR-${targetGlobalAppt.branch_id}`,
+          branch_name: targetGlobalAppt.branch_name || br?.branch_name || 'CarePulse Global Branch',
+          country_code: targetGlobalAppt.country_code || br?.country_code || 'INTL',
+          appointment_id: apptId,
+          appointment_ref: targetGlobalAppt.appointment_ref,
+          local_currency: currCode,
+          local_amount: localAmount,
+          fx_rate_to_inr: fxRate,
+          base_inr_amount: inrEquiv,
+          payment_method: paymentMethod,
+          payment_ref: paymentRef,
+          status: 'SUCCESS',
+          created_on: new Date().toISOString(),
+        });
+        writeGlobalSidecarStore(globalStore);
+
+        const globalOrdsBase = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
+        void fetch(`${globalOrdsBase}/payments`, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            branch_id: targetGlobalAppt.branch_id,
+            appointment_id: apptId,
+            appointment_ref: targetGlobalAppt.appointment_ref,
+            local_amount: localAmount,
+            currency_code: currCode,
+            fx_rate_applied: fxRate,
+            inr_equivalent: inrEquiv,
+            payment_method: paymentMethod,
+            payment_ref: paymentRef,
+            status: 'SUCCESS',
+          }),
+          signal: AbortSignal.timeout(8_000),
+        }).catch(() => null);
+
+        recordRbacAuditLog({
+          actor_user_id: user.user_id,
+          actor_name: user.full_name,
+          actor_email: user.email,
+          actor_role: user.role,
+          target_label: targetGlobalAppt.appointment_ref,
+          action: 'APPOINTMENT_PAID_AND_CONFIRMED',
+          category: 'BILLING',
+          previous_value: targetGlobalAppt.status,
+          new_value: `CONFIRMED (${paymentRef})`,
+          details: `${user.full_name} (${user.role}) paid ${currCode} ${localAmount.toFixed(2)} via ${paymentMethod} (${paymentRef}) and confirmed global branch booking ${targetGlobalAppt.appointment_ref}.`,
+          severity: 'info',
+        });
+
+        res.json({
+          status: 'success',
+          appointment_id: apptId,
+          appointment_ref: targetGlobalAppt.appointment_ref,
+          appointment_status: 'CONFIRMED',
+          payment_ref: paymentRef,
+          amount: localAmount,
+          currency_code: currCode,
+          payment_method: paymentMethod,
+          message: `Payment of ${currCode} ${localAmount.toFixed(2)} recorded and booking confirmed.`,
+        });
         return;
       }
       if (user.role === 'PATIENT' && targetAppt.patient_id !== user.patient_id) {
@@ -4603,6 +5174,7 @@ async function startServer() {
       doctors,
       globalDoctors,
       patients,
+      readGlobalSidecarStore().branch_admins,
     );
   }
 
@@ -4709,6 +5281,7 @@ async function startServer() {
         doctors,
         globalDoctors,
         patients,
+        readGlobalSidecarStore().branch_admins,
       );
       const existingOrdsEmails = new Set(
         ordsUsers.map((u) => (u.email || '').trim().toLowerCase()).filter(Boolean),
@@ -4910,7 +5483,23 @@ async function startServer() {
     }
 
     try {
-      const directory = await loadUnifiedDirectory();
+      const requestedBranchId = req.body?.branch_id ? Number(req.body.branch_id) : null;
+      if (actor.role === 'ADMIN' && requestedBranchId && !canAdminMutateBranch({
+        actorRole: actor.role,
+        actorBranchId: actor.branch_id,
+        targetBranchId: requestedBranchId,
+      })) {
+        res.status(403).json({
+          status: 'error',
+          message: 'Branch Admins can only provision staff inside their own CarePulse hospital branch.',
+        });
+        return;
+      }
+
+      const [directory, globalCatalog] = await Promise.all([
+        loadUnifiedDirectory(),
+        fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
+      ]);
       if (directory.some((u) => u.email.toLowerCase() === email)) {
         res.status(400).json({
           status: 'error',
@@ -4919,10 +5508,18 @@ async function startServer() {
         return;
       }
 
+      const hqBranch = globalCatalog ? resolveHeadquartersBranch(globalCatalog.branches) : null;
+      const effectiveBranchId =
+        requestedBranchId ||
+        (actor.role === 'ADMIN' && actor.branch_id ? Number(actor.branch_id) : hqBranch?.branch_id ?? 2);
+      const targetBranch =
+        globalCatalog?.branches.find((b) => Number(b.branch_id) === Number(effectiveBranchId)) || hqBranch;
+      const isHqBranch = !hqBranch || Number(effectiveBranchId) === Number(hqBranch.branch_id);
+
       let linkedDoctorId: number | null = req.body?.doctor_id ? Number(req.body.doctor_id) : null;
 
-      // Optional Doctor master creation if department_id supplied
-      if (requestedRole === 'DOCTOR' && !linkedDoctorId && req.body?.department_id) {
+      // Optional Doctor master creation if department_id supplied (HQ ORDS doctors)
+      if (requestedRole === 'DOCTOR' && !linkedDoctorId && req.body?.department_id && isHqBranch) {
         const cleanName = fullName.replace(/^dr\.?\s*/i, '').trim();
         const parts = cleanName.split(/\s+/);
         const firstName = parts[0] || cleanName;
@@ -4958,6 +5555,10 @@ async function startServer() {
       const formattedName =
         requestedRole === 'DOCTOR' && !/^dr\.?\s/i.test(fullName) ? `Dr. ${fullName}` : fullName;
 
+      const resolvedPortalScope: 'HQ' | 'GLOBAL_BRANCH' = isHqBranch ? 'HQ' : 'GLOBAL_BRANCH';
+      const resolvedBranchName = targetBranch?.branch_name ?? null;
+      const resolvedCurrency = targetBranch?.currency_code ?? 'INR';
+
       store.managed_users.push({
         user_id: nextId,
         username: usernameSlug,
@@ -4967,11 +5568,34 @@ async function startServer() {
         role: requestedRole as Exclude<RoleName, 'SUPER_ADMIN'>,
         password_hash: hashPasswordScrypt(password),
         doctor_id: linkedDoctorId,
+        global_doctor_id: !isHqBranch && requestedRole === 'DOCTOR' ? linkedDoctorId : null,
         patient_id: null,
+        branch_id: targetBranch?.branch_id ?? effectiveBranchId,
+        branch_name: resolvedBranchName,
+        currency_code: resolvedCurrency,
+        portal_scope: resolvedPortalScope,
         created_on: new Date().toISOString(),
       });
       store.user_statuses[email] = 'ACTIVE';
       writeRbacStore(store);
+
+      if (requestedRole === 'ADMIN') {
+        upsertBranchAdmin({
+          user_id: nextId,
+          branch_id: targetBranch?.branch_id ?? effectiveBranchId,
+          branch_code: targetBranch?.branch_code || `BR-${effectiveBranchId}`,
+          branch_name: resolvedBranchName || undefined,
+          city: targetBranch?.city,
+          currency_code: resolvedCurrency,
+          country_code: targetBranch?.country_code,
+          country_name: targetBranch?.country_name,
+          full_name: formattedName,
+          portal_email: email,
+          username: usernameSlug,
+          phone_number: phoneNumber || undefined,
+          portal_status: 'ACTIVE',
+        });
+      }
 
       // Sync DOCTOR/RECEPTIONIST to Oracle ORDS users when compatible (non-blocking)
       if (requestedRole === 'DOCTOR' || requestedRole === 'RECEPTIONIST') {
@@ -4984,7 +5608,7 @@ async function startServer() {
             password,
             role_name: requestedRole,
             phone_number: phoneNumber || undefined,
-            ...(linkedDoctorId ? { doctor_id: linkedDoctorId } : {}),
+            ...(isHqBranch && linkedDoctorId ? { doctor_id: linkedDoctorId } : {}),
           }),
         }).catch(() => null);
       }
@@ -4999,7 +5623,7 @@ async function startServer() {
         category: 'USER',
         previous_value: null,
         new_value: `${requestedRole}:ACTIVE`,
-        details: `Provisioned new ${requestedRole} account for ${formattedName}.`,
+        details: `Provisioned new ${requestedRole} account for ${formattedName}${resolvedBranchName ? ` · Branch: ${resolvedBranchName}` : ''}.`,
         severity: 'info',
       });
 
@@ -5007,7 +5631,7 @@ async function startServer() {
       const created = findManagedUserRecord(refreshed, email);
       res.status(201).json({
         status: 'success',
-        message: `${ROLE_LABELS[requestedRole]} account created for ${formattedName}.`,
+        message: `${ROLE_LABELS[requestedRole]} account created for ${formattedName}${resolvedBranchName ? ` (${resolvedBranchName})` : ''}.`,
         user: created,
       });
     } catch (err) {
@@ -6514,6 +7138,17 @@ async function startServer() {
         }
       } else {
         if (!enforceModulePerm('DEPARTMENTS', actionForMethod(method), `ORDS ${subPath}`)) return;
+        if (user.role === 'ADMIN') {
+          const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+          const hqBranchId = catalog ? (resolveHeadquartersBranch(catalog.branches)?.branch_id ?? 2) : 2;
+          if (user.branch_id != null && Number(user.branch_id) !== Number(hqBranchId)) {
+            res.status(403).json({
+              status: 'error',
+              message: `Cross-branch access denied: HQ records can only be modified by the HQ Admin or Super Admin (your branch is #${user.branch_id}).`,
+            });
+            return;
+          }
+        }
       }
     } else if (subPath.startsWith('doctors')) {
       if (method === 'GET') {
@@ -6529,6 +7164,17 @@ async function startServer() {
         }
       } else {
         if (!enforceModulePerm('DOCTORS', actionForMethod(method), `ORDS ${subPath}`)) return;
+        if (user.role === 'ADMIN') {
+          const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+          const hqBranchId = catalog ? (resolveHeadquartersBranch(catalog.branches)?.branch_id ?? 2) : 2;
+          if (user.branch_id != null && Number(user.branch_id) !== Number(hqBranchId)) {
+            res.status(403).json({
+              status: 'error',
+              message: `Cross-branch access denied: HQ doctors can only be modified by the HQ Admin or Super Admin (your branch is #${user.branch_id}).`,
+            });
+            return;
+          }
+        }
       }
     } else if (subPath.startsWith('slot_templates') || subPath.startsWith('slots')) {
       if (method === 'GET') {
@@ -6611,6 +7257,65 @@ async function startServer() {
             res.status(400).json({
               status: 'error',
               message: `Cannot generate expired slot ending at ${endTime || startTime} on ${slotDate} (current time: ${nowParts.timeHHMM} ${HOSPITAL_TIMEZONE}).`,
+            });
+            return;
+          }
+          const effectiveDocId = Number(req.body?.doctor_id || user.doctor_id || 0);
+          const globalCatalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+          const globalDoc = (globalCatalog?.globalDoctors || []).find(
+            (gd) => gd.global_doctor_id === effectiveDocId,
+          );
+          if (effectiveDocId >= 2001 || globalDoc) {
+            const gBranchId = globalDoc?.branch_id ?? user.branch_id ?? 1;
+            const gDeptId = globalDoc?.global_dept_id ?? user.department_id ?? 1001;
+            const branchMeta = (globalCatalog?.branches || []).find((b) => b.branch_id === gBranchId);
+            const deptMeta = (globalCatalog?.globalDepartments || []).find((d) => d.global_dept_id === gDeptId);
+            const globalStore = readGlobalSidecarStore();
+            const newSlotId = globalStore.global_slots.reduce((m, s) => Math.max(m, s.slot_id || 90000), 90000) + 1;
+            const newGlobalSlot = {
+              slot_id: newSlotId,
+              branch_id: gBranchId,
+              branch_code: branchMeta?.branch_code || globalDoc?.branch_code || `BR-${gBranchId}`,
+              branch_name: branchMeta?.branch_name || globalDoc?.branch_name || 'Global Branch',
+              branch_timezone: branchMeta?.timezone_iana || HOSPITAL_TIMEZONE,
+              currency_code: branchMeta?.currency_code || globalDoc?.currency_code || 'USD',
+              country_code: branchMeta?.country_code || 'INTL',
+              country_name: branchMeta?.country_name || 'Global',
+              branch_resolution: 'LINKED' as const,
+              doctor_id: effectiveDocId,
+              doctor_name: globalDoc ? `Dr. ${globalDoc.first_name} ${globalDoc.last_name}` : user.full_name,
+              department_id: gDeptId,
+              department_name: deptMeta?.department_name || globalDoc?.department_name || 'OPD',
+              slot_date: slotDate,
+              start_time: startTime,
+              end_time: endTime,
+              max_patients_per_slot: Number(req.body?.max_patients_per_slot || 1),
+              booked_patients: 0,
+              status: 'AVAILABLE' as const,
+              confirmed_by_doctor: 'Y' as const,
+            };
+            globalStore.global_slots.push(newGlobalSlot);
+            writeGlobalSidecarStore(globalStore);
+            recordOpenedSlotKey(effectiveDocId, slotDate, startTime);
+            const globalOrdsBase = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
+            void fetch(`${globalOrdsBase}/global-slots`, {
+              method: 'POST',
+              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                branch_id: gBranchId,
+                global_doctor_id: effectiveDocId,
+                slot_date: slotDate,
+                start_time: startTime,
+                end_time: endTime,
+                max_patients_per_slot: Number(req.body?.max_patients_per_slot || 1),
+                confirmed_by_doctor: 'Y',
+              }),
+              signal: AbortSignal.timeout(8_000),
+            }).catch(() => null);
+            res.status(201).json({
+              status: 'success',
+              slot_id: newSlotId,
+              message: `Slot ${startTime}-${endTime} on ${slotDate} opened for Dr. ${globalDoc?.first_name || ''} ${globalDoc?.last_name || ''}`.trim(),
             });
             return;
           }
@@ -7637,6 +8342,13 @@ async function startServer() {
       }
 
       if (mutationSucceeded && subPath.startsWith('slots') && method !== 'GET') {
+        if (method === 'POST') {
+          recordOpenedSlotKey(
+            Number(outgoingBody?.doctor_id || user.doctor_id || 0),
+            String(outgoingBody?.slot_date || ''),
+            String(outgoingBody?.start_time || ''),
+          );
+        }
         const slotAction =
           method === 'POST' ? 'SLOT_CREATED' : method === 'DELETE' ? 'SLOT_CANCELLED' : 'SLOT_UPDATED';
         const slotDesc = subPath === 'slots'
@@ -8040,7 +8752,40 @@ async function startServer() {
               );
             } else if (subPath === 'slots') {
               const templates = await fetchSlotTemplatesSafe();
-              parsed.items = filterConfirmedSlots(parsed.items as Slot[], templates);
+              const rawHqSlots = await fetchOrdsItems<Slot>('slots').catch(() => parsed.items as Slot[]);
+              const confirmedHq = filterConfirmedSlots(rawHqSlots, templates);
+              if (user.role === 'DOCTOR' && user.doctor_id && user.doctor_id >= 2001) {
+                const globalData = await fetchGlobalBranchSlotsAndAppointments(
+                  ORDS_BASE_URL,
+                  user.branch_id ?? undefined,
+                ).catch(() => ({ slots: [], appointments: [] }));
+                const shiftStore = readShiftStore();
+                const openedSet = new Set(shiftStore.opened_slot_keys);
+                const myGlobalSlots: Slot[] = globalData.slots
+                  .filter((s) => {
+                    if (Number(s.doctor_id) !== user.doctor_id) return false;
+                    if (s.booked_patients > 0 || s.status === 'SOLD_OUT') return true;
+                    if (s.status !== 'AVAILABLE') return false;
+                    if (s.confirmed_by_doctor === 'Y') return true;
+                    return openedSet.has(makeSlotKey(user.doctor_id!, s.slot_date, s.start_time));
+                  })
+                  .map((s) => ({
+                    slot_id: s.slot_id,
+                    doctor_id: s.doctor_id,
+                    slot_date: s.slot_date,
+                    start_time: s.start_time,
+                    end_time: s.end_time,
+                    max_patients_per_slot: s.max_patients_per_slot,
+                    booked_patients: s.booked_patients,
+                    status: s.status,
+                    doctor_name: s.doctor_name,
+                    department_id: s.department_id,
+                    department_name: s.department_name,
+                  }));
+                parsed.items = [...myGlobalSlots, ...confirmedHq];
+              } else {
+                parsed.items = confirmedHq;
+              }
             } else if (subPath === 'leaves') {
               parsed.items = scopeLeavesForUser(parsed.items as DoctorLeave[], user);
             } else if (subPath === 'shift-change-requests' && !canViewAllShiftChangeRequests(user)) {
@@ -8080,6 +8825,9 @@ async function startServer() {
   registerGlobalRoutes(app, {
     requireAuth,
     ordsBaseUrl: ORDS_BASE_URL,
+    filterConfirmedSlots,
+    recordOpenedSlotKey,
+    fetchSlotTemplatesSafe,
   });
 
   if (process.env.NODE_ENV !== 'production') {

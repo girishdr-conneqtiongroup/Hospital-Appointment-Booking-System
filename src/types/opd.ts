@@ -94,6 +94,9 @@ export interface Doctor {
   tele_consult_flag: 'Y' | 'N';
   employment_type?: 'FULL_TIME' | 'PART_TIME';
   is_active?: 'Y' | 'N';
+  branch_id?: number;
+  branch_name?: string;
+  currency_code?: string;
 }
 
 export interface Patient {
@@ -132,6 +135,7 @@ export interface Slot {
   max_patients_per_slot: number;
   booked_patients: number;
   status: 'AVAILABLE' | 'SOLD_OUT' | 'CANCELLED';
+  confirmed_by_doctor?: 'Y' | 'N';
   doctor_name?: string;
   department_id?: number;
   department_name?: string;
@@ -620,6 +624,12 @@ export interface AnalyticsVisitRecord {
   rescheduled_from_id?: number | null;
   payment_method: 'UPI' | 'CARD' | 'CASH' | 'NETBANKING' | 'UNPAID';
   amount: number;
+  branch_id?: number;
+  branch_name?: string;
+  country_code?: string;
+  country_name?: string;
+  currency_code?: string;
+  local_amount?: number;
 }
 
 export interface PendingOutcomeItem {
@@ -729,6 +739,7 @@ export interface GlobalBranchDepartment {
   branch_code?: string;
   branch_name?: string;
   city?: string;
+  country_name?: string;
   currency_code?: string;
   department_code: string;
   department_name: string;
@@ -744,6 +755,7 @@ export interface GlobalBranchDoctor {
   branch_code?: string;
   branch_name?: string;
   city?: string;
+  country_name?: string;
   global_dept_id: number;
   department_name?: string;
   first_name: string;
@@ -796,6 +808,7 @@ export interface GlobalSlot {
   max_patients_per_slot: number;
   booked_patients: number;
   status: 'AVAILABLE' | 'SOLD_OUT' | 'CANCELLED';
+  confirmed_by_doctor?: 'Y' | 'N';
   branch_id: number;
   branch_code: string;
   branch_name: string;
@@ -909,6 +922,43 @@ export interface GlobalBranchUtilisation {
   total_inr_revenue: number;
 }
 
+export interface BranchAdminRecord {
+  branch_admin_id: number;
+  user_id?: number;
+  branch_id: number;
+  branch_code?: string;
+  branch_name?: string;
+  city?: string;
+  currency_code?: string;
+  country_code?: string;
+  country_name?: string;
+  full_name: string;
+  portal_email: string;
+  username?: string;
+  phone_number?: string | null;
+  portal_status: 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+  created_by?: string;
+  created_on?: string;
+}
+
+export interface GlobalConsultationType {
+  global_ctype_id: number;
+  branch_id: number;
+  branch_code?: string;
+  branch_name?: string;
+  city?: string;
+  country_code?: string;
+  country_name?: string;
+  global_dept_id?: number | null;
+  department_name?: string | null;
+  consultation_type_name: string;
+  description?: string | null;
+  duration_mins: number;
+  local_consultation_fee: number;
+  currency_code: string;
+  is_active: 'Y' | 'N';
+}
+
 export interface GlobalNetworkPayload {
   countries: GlobalCountry[];
   states: GlobalState[];
@@ -919,5 +969,7 @@ export interface GlobalNetworkPayload {
   branch_departments: LegacyBranchDepartment[];
   doctor_branches: LegacyDoctorBranch[];
   utilisation: GlobalBranchUtilisation[];
+  branch_admins?: BranchAdminRecord[];
+  global_consultation_types?: GlobalConsultationType[];
 }
 

@@ -16,6 +16,8 @@ import {
   SUPER_ADMIN_USERNAME,
   RBAC_MODULES,
   canActorModifyTargetUser,
+  canAdminMutateBranch,
+  canBookOnGlobalNetwork,
   computeEffectivePermissions,
   diffPermissionSets,
   hasAnyEffectivePermission,
@@ -33,6 +35,8 @@ export {
   SUPER_ADMIN_USERNAME,
   RBAC_MODULES,
   canActorModifyTargetUser,
+  canAdminMutateBranch,
+  canBookOnGlobalNetwork,
   computeEffectivePermissions,
   diffPermissionSets,
   hasAnyEffectivePermission,
@@ -264,6 +268,12 @@ function buildDynamicNavCatalog(role: Exclude<RoleName, 'SUPER_ADMIN'>): NavItem
     { key: 'error-logs', label: 'Error Logs', section: 'administration', requiredPermission: 'SYSTEM_SETTINGS:VIEW' },
     ...(role === 'ADMIN'
       ? [
+          {
+            key: 'global-management' as RouteKey,
+            label: 'Branch Setup',
+            section: 'administration' as const,
+            requiredPermission: 'DEPARTMENTS:VIEW',
+          },
           {
             key: 'review-moderation' as RouteKey,
             label: 'Review Moderation',

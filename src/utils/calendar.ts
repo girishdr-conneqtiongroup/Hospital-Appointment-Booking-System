@@ -777,3 +777,26 @@ export function isDoctorWithinShiftWindow(params: {
   return false;
 }
 
+export function getDefaultCustomSlotWindow(
+  selectedDate: string,
+  now = new Date(),
+  timeZone = DEFAULT_HOSPITAL_TIMEZONE,
+  durationMins = 30,
+): { start_time: string; end_time: string } {
+  const cur = getHospitalNowParts(now, timeZone);
+  if (selectedDate > cur.isoDate) {
+    return {
+      start_time: '09:00',
+      end_time: formatMinutesToHHMM(9 * 60 + durationMins),
+    };
+  }
+  const roundedStart = Math.ceil((cur.minutesOfDay + 5) / 15) * 15;
+  const safeStart = Math.min(Math.max(roundedStart, 9 * 60), 23 * 60 + 15);
+  const safeEnd = Math.min(safeStart + durationMins, 23 * 60 + 55);
+  return {
+    start_time: formatMinutesToHHMM(safeStart),
+    end_time: formatMinutesToHHMM(safeEnd > safeStart ? safeEnd : safeStart + 15),
+  };
+}
+
+

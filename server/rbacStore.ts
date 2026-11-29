@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   AccountStatus,
   AuthUser,
+  BranchAdminRecord,
   Doctor,
   GlobalBranchDoctor,
   ManagedUserRecord,
@@ -457,6 +458,7 @@ export function buildUnifiedUsersDirectory(
   doctors: Doctor[] = [],
   globalDoctors: GlobalBranchDoctor[] = [],
   patients: Patient[] = [],
+  branchAdmins: BranchAdminRecord[] = [],
 ): ManagedUserRecord[] {
   const store = readRbacStore();
   const byKey = new Map<string, ManagedUserRecord>();
@@ -671,7 +673,42 @@ export function buildUnifiedUsersDirectory(
     }
   }
 
-  // 4. Bridge system accounts (Girish DR, Priya Sharma, John Doe, Meera Kulkarni) if not already in ORDS
+  // 4. Seeded / Sidecar Branch Admins across CarePulse branches
+  for (const ba of branchAdmins) {
+    const cleanEmail = (ba.portal_email || '').trim().toLowerCase();
+    if (!cleanEmail || isDisallowedLegacyFakeAdmin(cleanEmail, ba.full_name, 'ADMIN')) continue;
+    const isHqAdmin = ba.branch_code === 'IN-BLR-HQ' || cleanEmail === SINGLE_ADMIN_EMAIL.toLowerCase();
+    if (!byKey.has(cleanEmail)) {
+      addRecord(
+        toRecord({
+          user_id: ba.user_id ?? ba.branch_admin_id,
+          username: ba.username || cleanEmail.split('@')[0],
+          email: cleanEmail,
+          full_name: ba.full_name,
+          phone_number: ba.phone_number,
+          defaultRole: 'ADMIN',
+          defaultActive: ba.portal_status !== 'INACTIVE',
+          branch_id: ba.branch_id,
+          branch_name: ba.branch_name ?? null,
+          currency_code: ba.currency_code ?? null,
+          portal_scope: isHqAdmin ? 'HQ' : 'GLOBAL_BRANCH',
+          created_on: ba.created_on,
+          source: isHqAdmin ? 'system' : 'ords',
+        }),
+        cleanEmail,
+      );
+    } else {
+      const existing = byKey.get(cleanEmail)!;
+      if (!existing.branch_id && ba.branch_id) {
+        existing.branch_id = ba.branch_id;
+        existing.branch_name = ba.branch_name ?? existing.branch_name;
+        existing.currency_code = ba.currency_code ?? existing.currency_code;
+        existing.portal_scope = isHqAdmin ? 'HQ' : 'GLOBAL_BRANCH';
+      }
+    }
+  }
+
+  // 4b. Bridge system accounts (Girish DR, Priya Sharma, John Doe, Meera Kulkarni) if not already added
   for (const b of bridgeAccounts) {
     const cleanEmail = b.email.trim().toLowerCase();
     if (!cleanEmail || cleanEmail === 'reception@carepulse.local') continue;

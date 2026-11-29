@@ -50,6 +50,7 @@ import {
 } from '../../utils/globalBranch';
 import { GLOBAL_HERO_IMAGE, getCountryVisual } from '../../utils/globalBranchMedia';
 import { formatCurrencyInr, formatDisplayDate } from '../../utils/rules';
+import { canAdminMutateBranch, canBookOnGlobalNetwork } from '../../utils/rbac';
 import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { Modal } from '../../components/common/Modal';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
@@ -63,6 +64,7 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
   const { user } = useAuth();
   const { notify } = useToast();
   const isPatient = user?.role === 'PATIENT';
+  const canBookSlot = canBookOnGlobalNetwork(user?.role);
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const isStaff = !isPatient;
 
@@ -195,10 +197,10 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
   };
 
   const handleBookBranchSlot = async (slot: GlobalSlot) => {
-    if (!selectedBranch) return;
-    const pid = isPatient ? user?.patient_id : Number(bookingPatientId);
+    if (!selectedBranch || !canBookSlot) return;
+    const pid = user?.patient_id;
     if (!pid) {
-      notify('Select a patient before booking a branch slot.', 'error');
+      notify('Patient profile required to book a branch slot.', 'error');
       return;
     }
     setBookingBusySlotId(slot.slot_id);
@@ -207,7 +209,7 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
         patient_id: pid,
         slot_id: slot.slot_id,
         branch_id: selectedBranch.branch_id,
-        booking_source: isPatient ? 'ONLINE' : 'WALK_IN',
+        booking_source: 'ONLINE',
         consultation_mode: bookingMode,
       });
       notify(
@@ -224,14 +226,17 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
 
   const handleCreateBranchSlot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedBranch || !slotDoctorId) {
-      notify('Select an assigned core doctor to open a branch slot.', 'error');
+    const ownDoctorId = user?.global_doctor_id ?? user?.doctor_id;
+    const effectiveDoctorId =
+      user?.role === 'DOCTOR' && ownDoctorId ? String(ownDoctorId) : slotDoctorId;
+    if (!selectedBranch || !effectiveDoctorId) {
+      notify('Select an assigned branch doctor to open a slot.', 'error');
       return;
     }
     setCreatingSlot(true);
     try {
       await globalApi.createSlot({
-        doctor_id: Number(slotDoctorId),
+        doctor_id: Number(effectiveDoctorId),
         branch_id: selectedBranch.branch_id,
         slot_date: slotDate,
         start_time: slotStart,
@@ -415,14 +420,14 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {isSuperAdmin && (
+              {(isSuperAdmin || user?.role === 'ADMIN') && (
                 <button
                   type="button"
                   onClick={() => onNavigate('global-management')}
                   className="inline-flex items-center gap-2 rounded-lg bg-white px-3.5 py-2 text-xs font-semibold text-teal-900 shadow-xs transition-colors hover:bg-teal-50 whitespace-nowrap"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Manage Countries &amp; Branches</span>
+                  <span>{isSuperAdmin ? 'Manage Countries & Branches' : 'Manage My Branch'}</span>
                 </button>
               )}
               {isStaff && (
@@ -1297,195 +1302,255 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
               );
             })()}
 
-            {/* Live Bookable Branch Slots (GBR_V_SLOTS + GBR_BOOK_APPOINTMENT) */}
-            <div className="border-t border-slate-200 pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h5 className="text-sm font-semibold text-slate-900">
-                    Available Consultation Slots at {selectedBranch.city}
-                  </h5>
-                  <p className="text-xs text-slate-500">
-                    Book directly into {selectedBranch.branch_code} via isolated Global CarePulse slots.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {selectedBranch.is_headquarters === 'Y' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedBranch(null);
-                        onNavigate(isPatient ? 'book-appointment' : 'appointments');
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
-                    >
-                      <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Open Full HQ Calendar</span>
-                    </button>
-                  )}
-                  {(isSuperAdmin || user?.role === 'ADMIN' || user?.role === 'DOCTOR') && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!slotDoctorId) {
-                          const firstDoc =
-                            selectedBranchCoreDocs[0]?.doctor_id || coreDoctors[0]?.doctor_id;
-                          if (firstDoc) setSlotDoctorId(String(firstDoc));
-                        }
-                        setSlotFormOpen((prev) => !prev);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Open Branch Slot</span>
-                    </button>
-                  )}
-                </div>
-              </div>
+            {/* Live Confirmed Branch Slots (GBR_V_SLOTS + GBR_BOOK_APPOINTMENT) */}
+            {(() => {
+              const ownDoctorId = user?.global_doctor_id ?? user?.doctor_id;
+              const doctorBelongsToBranch =
+                user?.role === 'DOCTOR' &&
+                (user.branch_id != null
+                  ? Number(user.branch_id) === Number(selectedBranch.branch_id)
+                  : selectedBranch.is_headquarters === 'Y' ||
+                    selectedBranchCoreDocs.some(
+                      (db) => Number(db.doctor_id) === Number(user.doctor_id),
+                    ) ||
+                    selectedBranchGlobalDocs.some(
+                      (gd) =>
+                        Number(gd.global_doctor_id) === Number(ownDoctorId),
+                    ));
 
-              {slotFormOpen && (
-                <form
-                  onSubmit={handleCreateBranchSlot}
-                  className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-teal-200 bg-teal-50/50 p-4 sm:grid-cols-5"
-                >
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-700">
-                      Assigned Doctor
-                    </label>
-                    <select
-                      value={slotDoctorId}
-                      onChange={(e) => setSlotDoctorId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    >
-                      {(selectedBranchCoreDocs.length > 0 ? selectedBranchCoreDocs : coreDoctors).map(
-                        (d) => (
-                          <option key={d.doctor_id} value={String(d.doctor_id)}>
-                            {'doctor_name' in d
-                              ? d.doctor_name
-                              : `Dr. ${d.first_name} ${d.last_name}`}
-                          </option>
-                        ),
+              const canOpenBranchSlot =
+                isSuperAdmin ||
+                canAdminMutateBranch({
+                  actorRole: user?.role,
+                  actorBranchId: user?.branch_id,
+                  targetBranchId: selectedBranch.branch_id,
+                }) ||
+                doctorBelongsToBranch;
+
+              const branchDocOptions: Array<{ doctor_id: number; label: string }> = [
+                ...selectedBranchGlobalDocs.map((d) => ({
+                  doctor_id: d.global_doctor_id,
+                  label: `Dr. ${d.first_name} ${d.last_name} (${d.department_name || 'Specialist'})`,
+                })),
+                ...selectedBranchCoreDocs.map((d) => ({
+                  doctor_id: d.doctor_id,
+                  label: d.doctor_name.startsWith('Dr.') ? d.doctor_name : `Dr. ${d.doctor_name}`,
+                })),
+                ...(selectedBranch.is_headquarters === 'Y'
+                  ? coreDoctors
+                      .filter(
+                        (cd) =>
+                          cd.is_active !== 'N' &&
+                          !selectedBranchCoreDocs.some((sb) => sb.doctor_id === cd.doctor_id),
+                      )
+                      .map((cd) => ({
+                        doctor_id: cd.doctor_id,
+                        label: `Dr. ${cd.first_name} ${cd.last_name}`,
+                      }))
+                  : []),
+              ];
+
+              const visibleConfirmedSlots = branchSlots.filter(
+                (s) =>
+                  s.status === 'AVAILABLE' &&
+                  s.booked_patients < s.max_patients_per_slot &&
+                  s.confirmed_by_doctor !== 'N',
+              );
+
+              return (
+                <div className="border-t border-slate-200 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h5 className="text-sm font-semibold text-slate-900">
+                        Confirmed Consultation Slots at {selectedBranch.city}
+                      </h5>
+                      <p className="text-xs text-slate-500">
+                        {canBookSlot
+                          ? `Only slots explicitly confirmed by doctors at ${selectedBranch.branch_code} are shown for booking.`
+                          : `Read-only confirmed slot schedule at ${selectedBranch.branch_code}. Booking is enabled only in Patient portals.`}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedBranch.is_headquarters === 'Y' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedBranch(null);
+                            onNavigate(isPatient ? 'book-appointment' : 'appointments');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                        >
+                          <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Open Full HQ Calendar</span>
+                        </button>
                       )}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700">Date</label>
-                    <input
-                      type="date"
-                      value={slotDate}
-                      onChange={(e) => setSlotDate(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700">Start</label>
-                      <input
-                        type="time"
-                        value={slotStart}
-                        onChange={(e) => setSlotStart(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700">End</label>
-                      <input
-                        type="time"
-                        value={slotEnd}
-                        onChange={(e) => setSlotEnd(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                      />
+                      {canOpenBranchSlot && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (user?.role === 'DOCTOR' && ownDoctorId) {
+                              setSlotDoctorId(String(ownDoctorId));
+                            } else if (!slotDoctorId && branchDocOptions[0]) {
+                              setSlotDoctorId(String(branchDocOptions[0].doctor_id));
+                            }
+                            setSlotFormOpen((prev) => !prev);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Open Branch Slot</span>
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <div className="flex items-end gap-2">
-                    <button
-                      type="submit"
-                      disabled={creatingSlot}
-                      className="w-full rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
-                    >
-                      {creatingSlot ? 'Saving...' : 'Create Slot'}
-                    </button>
-                  </div>
-                </form>
-              )}
 
-              <div className="mt-3 flex flex-wrap items-center gap-3">
-                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setBookingMode('FACE_TO_FACE')}
-                    className={`rounded-md px-3 py-1 font-medium ${
-                      bookingMode === 'FACE_TO_FACE'
-                        ? 'bg-white text-teal-800 shadow-2xs'
-                        : 'text-slate-600'
-                    }`}
-                  >
-                    In-Person Visit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBookingMode('ONLINE')}
-                    className={`rounded-md px-3 py-1 font-medium ${
-                      bookingMode === 'ONLINE'
-                        ? 'bg-white text-sky-800 shadow-2xs'
-                        : 'text-slate-600'
-                    }`}
-                  >
-                    Video Consult
-                  </button>
-                </div>
-                {isStaff && patients.length > 0 && (
-                  <select
-                    aria-label="Select patient for branch booking"
-                    value={bookingPatientId}
-                    onChange={(e) => setBookingPatientId(e.target.value)}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
-                  >
-                    {patients.map((p) => (
-                      <option key={p.patient_id} value={String(p.patient_id)}>
-                        {p.first_name} {p.last_name} ({p.phone_number})
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-
-              {slotsLoading ? (
-                <p className="mt-3 text-xs text-slate-500">Loading live branch slots...</p>
-              ) : branchSlots.length === 0 ? (
-                <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-                  No open slots currently published for {selectedBranch.branch_name}.{' '}
-                  {selectedBranch.is_headquarters === 'Y'
-                    ? 'Use Open Full HQ Calendar above to browse all HQ slots.'
-                    : 'Staff or doctors assigned to this branch can publish a slot above.'}
-                </div>
-              ) : (
-                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {branchSlots.slice(0, 8).map((slot) => (
-                    <div
-                      key={slot.slot_id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5"
+                  {slotFormOpen && canOpenBranchSlot && (
+                    <form
+                      onSubmit={handleCreateBranchSlot}
+                      className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-teal-200 bg-teal-50/50 p-4 sm:grid-cols-5"
                     >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-slate-900">
-                          Dr. {slot.doctor_name} · {slot.department_name}
-                        </p>
-                        <p className="mt-0.5 font-mono text-[11px] text-slate-600 tabular-nums">
-                          {formatDisplayDate(slot.slot_date)} · {slot.start_time}–{slot.end_time}
-                        </p>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-700">
+                          Assigned Doctor
+                        </label>
+                        <select
+                          value={
+                            user?.role === 'DOCTOR' && ownDoctorId
+                              ? String(ownDoctorId)
+                              : slotDoctorId
+                          }
+                          disabled={user?.role === 'DOCTOR'}
+                          onChange={(e) => setSlotDoctorId(e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100"
+                        >
+                          {branchDocOptions.length === 0 && user?.role === 'DOCTOR' && ownDoctorId ? (
+                            <option value={String(ownDoctorId)}>{user.full_name}</option>
+                          ) : branchDocOptions.length === 0 ? (
+                            <option value="">No doctors assigned to branch</option>
+                          ) : (
+                            branchDocOptions.map((d) => (
+                              <option key={d.doctor_id} value={String(d.doctor_id)}>
+                                {d.label}
+                              </option>
+                            ))
+                          )}
+                        </select>
                       </div>
-                      <button
-                        type="button"
-                        disabled={bookingBusySlotId === slot.slot_id}
-                        onClick={() => void handleBookBranchSlot(slot)}
-                        className="shrink-0 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
-                      >
-                        {bookingBusySlotId === slot.slot_id ? 'Booking...' : 'Book Slot'}
-                      </button>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700">Date</label>
+                        <input
+                          type="date"
+                          value={slotDate}
+                          onChange={(e) => setSlotDate(e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700">Start</label>
+                          <input
+                            type="time"
+                            value={slotStart}
+                            onChange={(e) => setSlotStart(e.target.value)}
+                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700">End</label>
+                          <input
+                            type="time"
+                            value={slotEnd}
+                            onChange={(e) => setSlotEnd(e.target.value)}
+                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-end gap-2">
+                        <button
+                          type="submit"
+                          disabled={creatingSlot}
+                          className="w-full rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                        >
+                          {creatingSlot ? 'Saving...' : 'Create Slot'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {canBookSlot && (
+                    <div className="mt-3 flex flex-wrap items-center gap-3">
+                      <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setBookingMode('FACE_TO_FACE')}
+                          className={`rounded-md px-3 py-1 font-medium ${
+                            bookingMode === 'FACE_TO_FACE'
+                              ? 'bg-white text-teal-800 shadow-2xs'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          In-Person Visit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBookingMode('ONLINE')}
+                          className={`rounded-md px-3 py-1 font-medium ${
+                            bookingMode === 'ONLINE'
+                              ? 'bg-white text-sky-800 shadow-2xs'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          Video Consult
+                        </button>
+                      </div>
                     </div>
-                  ))}
+                  )}
+
+                  {slotsLoading ? (
+                    <p className="mt-3 text-xs text-slate-500">Loading confirmed branch slots...</p>
+                  ) : visibleConfirmedSlots.length === 0 ? (
+                    <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+                      No confirmed slots published yet for {selectedBranch.branch_name}.{' '}
+                      {selectedBranch.is_headquarters === 'Y'
+                        ? 'Confirmed doctor availability will appear here once opened.'
+                        : 'Doctors or the assigned branch administrator can confirm slots above.'}
+                    </div>
+                  ) : (
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {visibleConfirmedSlots.slice(0, 8).map((slot) => (
+                        <div
+                          key={slot.slot_id}
+                          className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-slate-900">
+                              Dr. {slot.doctor_name} · {slot.department_name}
+                            </p>
+                            <p className="mt-0.5 font-mono text-[11px] text-slate-600 tabular-nums">
+                              {formatDisplayDate(slot.slot_date)} · {slot.start_time}–{slot.end_time}
+                            </p>
+                          </div>
+                          {canBookSlot ? (
+                            <button
+                              type="button"
+                              disabled={bookingBusySlotId === slot.slot_id}
+                              onClick={() => void handleBookBranchSlot(slot)}
+                              className="shrink-0 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                            >
+                              {bookingBusySlotId === slot.slot_id ? 'Booking...' : 'Book Slot'}
+                            </button>
+                          ) : (
+                            <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600">
+                              Confirmed · View Only
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
           </div>
         )}
       </Modal>

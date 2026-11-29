@@ -17,15 +17,18 @@ import type {
   AccountStatus,
   Department,
   Doctor,
+  GlobalBranch,
   ManagedUserRecord,
   PermissionAction,
   RoleName,
 } from '../../types/opd';
 import { apiClient } from '../../services/apiClient';
+import { globalApi } from '../../services/globalApi';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { buildCsvString, downloadCsvFile } from '../../utils/csv';
 import { formatDisplayDate } from '../../utils/rules';
+import { resolveHeadquartersBranch } from '../../utils/globalBranch';
 import { ROLE_LABELS, hasModulePermission } from '../../utils/permissions';
 import {
   ALL_PERMISSION_ACTIONS,
@@ -47,6 +50,7 @@ export function UsersRolesPage() {
   const [users, setUsers] = useState<ManagedUserRecord[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [branches, setBranches] = useState<GlobalBranch[]>([]);
   const [minPasswordLength, setMinPasswordLength] = useState(6);
   const [loading, setLoading] = useState(true);
 
@@ -57,6 +61,7 @@ export function UsersRolesPage() {
   // Create Staff Account Modal
   const [createOpen, setCreateOpen] = useState(false);
   const [createRole, setCreateRole] = useState<'ADMIN' | 'DOCTOR' | 'RECEPTIONIST'>('RECEPTIONIST');
+  const [createBranchId, setCreateBranchId] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -101,10 +106,11 @@ export function UsersRolesPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [rbacRes, docs, depts, policy] = await Promise.all([
+      const [rbacRes, docs, depts, netRes, policy] = await Promise.all([
         apiClient.getRbacUsers(),
         apiClient.getDoctors().catch(() => [] as Doctor[]),
         apiClient.getDepartments().catch(() => [] as Department[]),
+        globalApi.getNetwork().catch(() => null),
         apiClient.getSecurityPolicy().catch(() => ({
           status: 'success',
           allow_patient_registration: true,
@@ -115,6 +121,7 @@ export function UsersRolesPage() {
       setUsers(rbacRes.users || []);
       setDoctors(docs);
       setDepartments(depts);
+      setBranches(netRes?.branches || []);
       setMinPasswordLength(Math.max(6, Number(policy.min_password_length || 6)));
       if (depts[0] && !docDeptId) {
         setDocDeptId(String(depts[0].department_id));
@@ -156,7 +163,17 @@ export function UsersRolesPage() {
   );
 
   const openCreateModal = () => {
+    const hq = resolveHeadquartersBranch(branches);
+    const defaultBranch =
+      actor?.role === 'ADMIN' && actor.branch_id
+        ? String(actor.branch_id)
+        : hq
+          ? String(hq.branch_id)
+          : branches[0]
+            ? String(branches[0].branch_id)
+            : '';
     setCreateRole('RECEPTIONIST');
+    setCreateBranchId(defaultBranch);
     setFullName('');
     setEmail('');
     setPhoneNumber('');
@@ -184,12 +201,19 @@ export function UsersRolesPage() {
     }
     setCreating(true);
     try {
+      const resolvedBranchId =
+        actor?.role === 'ADMIN' && actor.branch_id
+          ? Number(actor.branch_id)
+          : createBranchId
+            ? Number(createBranchId)
+            : undefined;
       const res = await apiClient.createRbacUser({
         full_name: fullName.trim(),
         email: email.trim().toLowerCase(),
         password,
         role_name: createRole,
         phone_number: phoneNumber.trim() || undefined,
+        branch_id: resolvedBranchId,
         ...(createRole === 'DOCTOR' && !createNewDoctorProfile && doctorId
           ? { doctor_id: Number(doctorId) }
           : {}),
@@ -389,19 +413,24 @@ export function UsersRolesPage() {
               {row.is_protected && (
                 <span className="inline-flex items-center gap-1 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                   <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                  Protected Root
+                  Protected Root · All Global Branches
                 </span>
               )}
-              {row.role === 'DOCTOR' && row.portal_scope === 'GLOBAL_BRANCH' && (
-                <span className="inline-flex items-center rounded border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
-                  {row.branch_name || 'Global Branch'}
-                </span>
-              )}
-              {row.role === 'DOCTOR' && row.doctor_id && row.portal_scope !== 'GLOBAL_BRANCH' && (
-                <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                  HQ OPD
-                </span>
-              )}
+              {row.role !== 'SUPER_ADMIN' &&
+                row.role !== 'PATIENT' &&
+                (row.branch_name || row.portal_scope === 'GLOBAL_BRANCH') && (
+                  <span className="inline-flex items-center rounded border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                    {row.branch_name || 'Global Branch'}
+                  </span>
+                )}
+              {row.role === 'DOCTOR' &&
+                row.doctor_id &&
+                row.portal_scope !== 'GLOBAL_BRANCH' &&
+                !row.branch_name && (
+                  <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                    HQ OPD
+                  </span>
+                )}
             </div>
             {row.needs_email || !row.email ? (
               <p className="text-xs font-medium text-amber-700">
@@ -719,6 +748,36 @@ export function UsersRolesPage() {
               />
             </div>
           </div>
+
+          {branches.length > 0 && (
+            <div>
+              <label htmlFor="rbac-new-branch" className="block text-sm font-medium text-slate-700">
+                Assigned Hospital Branch *
+              </label>
+              <select
+                id="rbac-new-branch"
+                value={
+                  actor?.role === 'ADMIN' && actor.branch_id
+                    ? String(actor.branch_id)
+                    : createBranchId
+                }
+                disabled={actor?.role === 'ADMIN' && Boolean(actor.branch_id)}
+                onChange={(e) => setCreateBranchId(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none disabled:bg-slate-100 disabled:text-slate-700"
+              >
+                {branches.map((b) => (
+                  <option key={b.branch_id} value={String(b.branch_id)}>
+                    {b.branch_name} ({b.city}, {b.country_name})
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-slate-500">
+                {createRole === 'ADMIN'
+                  ? 'Branch Admins are restricted to adding departments, doctors, and consultation types inside this branch only.'
+                  : 'Assigns staff portal visibility and operations to this CarePulse branch.'}
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>

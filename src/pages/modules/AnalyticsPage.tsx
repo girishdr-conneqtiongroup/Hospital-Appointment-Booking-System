@@ -8,6 +8,7 @@ import type {
 import { apiClient } from '../../services/apiClient';
 import { useToast } from '../../context/ToastContext';
 import { formatCurrencyInr } from '../../utils/rules';
+import { formatGlobalCurrency } from '../../utils/globalBranch';
 import {
   computeHospitalAnalytics,
   filterAnalyticsRecords,
@@ -23,6 +24,8 @@ const DEFAULT_FILTERS: AnalyticsFilterState = {
   fromMonth: '',
   toMonth: '',
   department: 'ALL',
+  country: 'ALL',
+  branch: 'ALL',
   city: 'ALL',
   consultationMode: 'ALL',
 };
@@ -73,13 +76,38 @@ export function AnalyticsPage() {
     return Array.from(set).sort();
   }, [records]);
 
-  const availableCities = useMemo(() => {
+  const availableCountries = useMemo(() => {
     const set = new Set<string>();
     for (const r of records) {
-      if (r.city && r.city !== 'Unspecified') set.add(r.city);
+      if (r.country_name) set.add(r.country_name);
     }
     return Array.from(set).sort();
   }, [records]);
+
+  const availableBranches = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of records) {
+      if (filters.country && filters.country !== 'ALL' && r.country_name !== filters.country) {
+        continue;
+      }
+      if (r.branch_name) set.add(r.branch_name);
+    }
+    return Array.from(set).sort();
+  }, [records, filters.country]);
+
+  const availableCities = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of records) {
+      if (filters.country && filters.country !== 'ALL' && r.country_name !== filters.country) {
+        continue;
+      }
+      if (filters.branch && filters.branch !== 'ALL' && r.branch_name !== filters.branch) {
+        continue;
+      }
+      if (r.city && r.city !== 'Unspecified') set.add(r.city);
+    }
+    return Array.from(set).sort();
+  }, [records, filters.country, filters.branch]);
 
   const filteredRecords = useMemo(
     () => filterAnalyticsRecords(records, filters),
@@ -123,10 +151,13 @@ export function AnalyticsPage() {
   }, [allowed.revenue, doctorSort]);
 
   useEffect(() => {
-    if (!allowed.geographic && filters.city !== 'ALL') {
-      setFilters((prev) => ({ ...prev, city: 'ALL' }));
+    if (
+      !allowed.geographic &&
+      (filters.city !== 'ALL' || filters.country !== 'ALL' || filters.branch !== 'ALL')
+    ) {
+      setFilters((prev) => ({ ...prev, city: 'ALL', country: 'ALL', branch: 'ALL' }));
     }
-  }, [allowed.geographic, filters.city]);
+  }, [allowed.geographic, filters.city, filters.country, filters.branch]);
 
   const activeMonthPoint = useMemo(() => {
     if (report.monthlyTrends.length === 0) return null;
@@ -142,6 +173,8 @@ export function AnalyticsPage() {
     filters.fromMonth !== '' ||
     filters.toMonth !== '' ||
     filters.department !== 'ALL' ||
+    (Boolean(filters.country) && filters.country !== 'ALL') ||
+    (Boolean(filters.branch) && filters.branch !== 'ALL') ||
     filters.city !== 'ALL' ||
     (Boolean(filters.consultationMode) && filters.consultationMode !== 'ALL');
 
@@ -214,6 +247,28 @@ export function AnalyticsPage() {
       }
     }
     if (allowed.export_geographic) {
+      for (const co of report.topCountries) {
+        rows.push([
+          'Global Country',
+          co.country_name,
+          co.country_code,
+          co.totalVisits,
+          co.uniquePatients,
+          `${co.sharePct}%`,
+          ...(includeRev ? [co.revenueInr] : []),
+        ]);
+      }
+      for (const b of report.topBranches) {
+        rows.push([
+          'Hospital Branch',
+          b.branch_name,
+          `${b.country_name} (${b.currency_code} ${b.localRevenue})`,
+          b.totalVisits,
+          b.uniquePatients,
+          `${b.sharePct}%`,
+          ...(includeRev ? [b.revenueInr] : []),
+        ]);
+      }
       for (const c of report.topCities) {
         rows.push([
           'Top City',
@@ -292,6 +347,8 @@ export function AnalyticsPage() {
   const maxHourCount = Math.max(1, ...report.peakHours.map((h) => h.count));
   const topCitiesSlice = report.topCities.slice(0, 8);
   const topLocalitiesSlice = report.topLocalities.slice(0, 10);
+  const maxCountryVisits = Math.max(1, ...report.topCountries.map((c) => c.totalVisits));
+  const maxBranchVisits = Math.max(1, ...report.topBranches.map((b) => b.totalVisits));
   const maxCityVisits = Math.max(1, ...topCitiesSlice.map((c) => c.totalVisits));
   const maxLocVisits = Math.max(1, ...topLocalitiesSlice.map((l) => l.totalVisits));
   const activeModeDenominator = Math.max(1, report.onlineConsultations + report.faceToFaceConsultations);
@@ -381,11 +438,7 @@ export function AnalyticsPage() {
 
       {/* Filter Toolbar */}
       <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <div
-          className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
-            allowed.geographic ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
-          }`}
-        >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label htmlFor="ana-source" className="block text-xs font-medium text-slate-500">
               Dataset Scope
@@ -485,51 +538,100 @@ export function AnalyticsPage() {
             </select>
           </div>
 
-          {allowed.geographic ? (
-            <div>
-              <label htmlFor="ana-city" className="block text-xs font-medium text-slate-500">
-                Patient City
-              </label>
-              <div className="mt-1 flex items-center gap-2">
+          {allowed.geographic && (
+            <>
+              <div>
+                <label htmlFor="ana-country" className="block text-xs font-medium text-slate-500">
+                  Country
+                </label>
                 <select
-                  id="ana-city"
-                  value={filters.city}
-                  onChange={(e) => setFilters((prev) => ({ ...prev, city: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-teal-700 focus:outline-none"
+                  id="ana-country"
+                  value={filters.country || 'ALL'}
+                  onChange={(e) =>
+                    setFilters((prev) => ({
+                      ...prev,
+                      country: e.target.value,
+                      branch: 'ALL',
+                      city: 'ALL',
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-teal-700 focus:outline-none"
                 >
-                  <option value="ALL">All Cities</option>
-                  {availableCities.map((c) => (
+                  <option value="ALL">All Countries</option>
+                  {availableCountries.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
                   ))}
                 </select>
-                {hasActiveFilters && (
-                  <button
-                    type="button"
-                    onClick={() => setFilters(DEFAULT_FILTERS)}
-                    title="Reset analytics filters"
-                    aria-label="Reset filters"
-                    className="shrink-0 rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                  >
-                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                )}
               </div>
-            </div>
-          ) : (
-            hasActiveFilters && (
-              <div className="flex items-end">
-                <button
-                  type="button"
-                  onClick={() => setFilters(DEFAULT_FILTERS)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+
+              <div>
+                <label htmlFor="ana-branch" className="block text-xs font-medium text-slate-500">
+                  Hospital Branch
+                </label>
+                <select
+                  id="ana-branch"
+                  value={filters.branch || 'ALL'}
+                  onChange={(e) =>
+                    setFilters((prev) => ({ ...prev, branch: e.target.value, city: 'ALL' }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-teal-700 focus:outline-none"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Reset Filters</span>
-                </button>
+                  <option value="ALL">All Global Branches</option>
+                  {availableBranches.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
               </div>
-            )
+
+              <div>
+                <label htmlFor="ana-city" className="block text-xs font-medium text-slate-500">
+                  Patient City
+                </label>
+                <div className="mt-1 flex items-center gap-2">
+                  <select
+                    id="ana-city"
+                    value={filters.city}
+                    onChange={(e) => setFilters((prev) => ({ ...prev, city: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-teal-700 focus:outline-none"
+                  >
+                    <option value="ALL">All Cities</option>
+                    {availableCities.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={() => setFilters(DEFAULT_FILTERS)}
+                      title="Reset analytics filters"
+                      aria-label="Reset filters"
+                      className="shrink-0 rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                    >
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {!allowed.geographic && hasActiveFilters && (
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={() => setFilters(DEFAULT_FILTERS)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Reset Filters</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -1012,6 +1114,155 @@ export function AnalyticsPage() {
                   </div>
                 </section>
               )}
+            </div>
+          )}
+
+          {/* Global Countries & Hospital Branches */}
+          {allowed.geographic && (report.topCountries.length > 0 || report.topBranches.length > 0) && (
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <section className="rounded-xl border border-slate-200 bg-white">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Global Countries ({report.topCountries.length})
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Multi-country outpatient volume and consolidated revenue across CarePulse regions.
+                    </p>
+                  </div>
+                  {filters.country && filters.country !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFilters((prev) => ({ ...prev, country: 'ALL', branch: 'ALL', city: 'ALL' }))
+                      }
+                      className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+                    >
+                      All countries
+                    </button>
+                  )}
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {report.topCountries.map((co) => {
+                    const barWidth = Math.max(
+                      4,
+                      Math.round((co.totalVisits / maxCountryVisits) * 100),
+                    );
+                    const isSelected = (filters.country || 'ALL') === co.country_name;
+                    return (
+                      <button
+                        key={`${co.country_code}-${co.country_name}`}
+                        type="button"
+                        onClick={() =>
+                          setFilters((prev) => ({
+                            ...prev,
+                            country: isSelected ? 'ALL' : co.country_name,
+                            branch: 'ALL',
+                            city: 'ALL',
+                          }))
+                        }
+                        className={`w-full px-5 py-3 text-left transition-colors ${
+                          isSelected ? 'bg-teal-50/60' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-900">
+                            {co.country_name}{' '}
+                            <span className="font-mono text-xs font-normal text-slate-500">
+                              ({co.country_code})
+                            </span>
+                          </span>
+                          <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                            {co.totalVisits} visits · {co.sharePct}%
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                          <div className="h-full rounded-full bg-teal-700" style={{ width: `${barWidth}%` }} />
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500 tabular-nums">
+                          <span>{co.uniquePatients} unique patients</span>
+                          {allowed.revenue && (
+                            <span className="font-mono">{formatCurrencyInr(co.revenueInr)} eq.</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Global Countries &amp; Hospital Branches ({report.topBranches.length})
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Branch-by-branch visits and local currency collections across worldwide hubs.
+                    </p>
+                  </div>
+                  {filters.branch && filters.branch !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => setFilters((prev) => ({ ...prev, branch: 'ALL', city: 'ALL' }))}
+                      className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+                    >
+                      All branches
+                    </button>
+                  )}
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {report.topBranches.map((br) => {
+                    const barWidth = Math.max(
+                      4,
+                      Math.round((br.totalVisits / maxBranchVisits) * 100),
+                    );
+                    const isSelected = (filters.branch || 'ALL') === br.branch_name;
+                    return (
+                      <button
+                        key={br.branch_name}
+                        type="button"
+                        onClick={() =>
+                          setFilters((prev) => ({
+                            ...prev,
+                            branch: isSelected ? 'ALL' : br.branch_name,
+                            city: 'ALL',
+                          }))
+                        }
+                        className={`w-full px-5 py-3 text-left transition-colors ${
+                          isSelected ? 'bg-teal-50/60' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-900 truncate">
+                            {br.branch_name}{' '}
+                            <span className="text-xs font-normal text-slate-500">
+                              · {br.country_name}
+                            </span>
+                          </span>
+                          <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums shrink-0">
+                            {br.totalVisits} visits · {br.sharePct}%
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                          <div className="h-full rounded-full bg-slate-700" style={{ width: `${barWidth}%` }} />
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500 tabular-nums">
+                          <span>{br.uniquePatients} unique patients</span>
+                          {allowed.revenue && (
+                            <span className="font-mono">
+                              {formatGlobalCurrency(br.localRevenue, br.currency_code)}
+                              {br.currency_code !== 'INR'
+                                ? ` (${formatCurrencyInr(br.revenueInr)})`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
             </div>
           )}
 

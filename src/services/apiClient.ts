@@ -59,9 +59,9 @@ export interface ServedByTelemetry {
 let currentBackendMode: BackendMode = (() => {
   try {
     const stored = window.localStorage.getItem(BACKEND_MODE_STORAGE_KEY);
-    return parseBackendMode(stored) || 'ORDS';
+    return parseBackendMode(stored) || 'HYBRID';
   } catch {
-    return 'ORDS';
+    return 'HYBRID';
   }
 })();
 
@@ -737,6 +737,7 @@ export const apiClient = {
     phone_number?: string;
     doctor_id?: number | null;
     department_id?: number;
+    branch_id?: number | null;
     specialization?: string;
     consultation_fee?: number;
     tele_consult_flag?: 'Y' | 'N';

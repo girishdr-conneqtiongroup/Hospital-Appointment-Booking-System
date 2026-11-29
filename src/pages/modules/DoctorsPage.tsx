@@ -1,12 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarClock, Download, Pencil, Plus, Trash2 } from 'lucide-react';
-import type { Appointment, Department, Doctor, DoctorShiftConfig, Slot, SlotTemplate } from '../../types/opd';
+import { CalendarClock, Download, Globe2, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
+import type {
+  Appointment,
+  Department,
+  Doctor,
+  DoctorShiftConfig,
+  GlobalBranch,
+  GlobalBranchDepartment,
+  Slot,
+  SlotTemplate,
+} from '../../types/opd';
 import { apiClient } from '../../services/apiClient';
+import { globalApi } from '../../services/globalApi';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { hasModulePermission } from '../../utils/permissions';
+import { canAdminMutateBranch } from '../../utils/rbac';
+import { formatGlobalCurrency, getBranchDepartments, resolveHeadquartersBranch } from '../../utils/globalBranch';
 import { buildCsvString, downloadCsvFile } from '../../utils/csv';
-import { enrichAppointments, enrichSlots, formatCurrencyInr, formatDisplayDate } from '../../utils/rules';
+import { enrichAppointments, enrichSlots, formatDisplayDate } from '../../utils/rules';
 import { formatShiftSummary, isSlotEndExpired } from '../../utils/calendar';
 import { DataTable, type DataColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
@@ -15,6 +27,15 @@ import { StatusIndicator } from '../../components/layout/StatusIndicator';
 import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { DoctorRatingBadge } from '../../components/feedback/DoctorRatingBadge';
 import { feedbackApi, type DoctorRating } from '../../services/feedbackApi';
+
+interface DoctorDirectoryRow extends Doctor {
+  branch_id: number;
+  branch_name: string;
+  country_name: string;
+  currency_code: string;
+  source_scope: 'HQ' | 'GLOBAL';
+}
+
 export function DoctorsPage() {
   const { user } = useAuth();
   const { notify } = useToast();
@@ -22,16 +43,23 @@ export function DoctorsPage() {
   const canEdit = hasModulePermission(user, 'DOCTORS', 'UPDATE');
   const canDelete = hasModulePermission(user, 'DOCTORS', 'DELETE');
   const canExport = hasModulePermission(user, 'DOCTORS', 'EXPORT');
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
 
-  const [doctors, setDoctors] = useState<Doctor[]>([]);
+  const [doctors, setDoctors] = useState<DoctorDirectoryRow[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [allDepartments, setAllDepartments] = useState<Department[]>([]);
+  const [branches, setBranches] = useState<GlobalBranch[]>([]);
+  const [globalDepartments, setGlobalDepartments] = useState<GlobalBranchDepartment[]>([]);
+  const [hqBranchId, setHqBranchId] = useState<number>(2);
   const [slots, setSlots] = useState<Slot[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [shifts, setShifts] = useState<DoctorShiftConfig[]>([]);
-  const [inspectDoctor, setInspectDoctor] = useState<Doctor | null>(null);
+  const [inspectDoctor, setInspectDoctor] = useState<DoctorDirectoryRow | null>(null);
   const [loading, setLoading] = useState(true);
+
   const [search, setSearch] = useState('');
+  const [countryFilter, setCountryFilter] = useState<string>('ALL');
+  const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const [ratings, setRatings] = useState<Record<number, DoctorRating>>({});
 
@@ -41,8 +69,10 @@ export function DoctorsPage() {
       .then((items) => setRatings(Object.fromEntries(items.map((r) => [r.doctor_id, r]))))
       .catch(() => setRatings({}));
   }, []);
+
   const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<Doctor | null>(null);
+  const [editing, setEditing] = useState<DoctorDirectoryRow | null>(null);
+  const [targetBranchId, setTargetBranchId] = useState<string>('2');
   const [departmentId, setDepartmentId] = useState<string>('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -54,29 +84,88 @@ export function DoctorsPage() {
   const [initialPassword, setInitialPassword] = useState('Doctor@123');
   const [saving, setSaving] = useState(false);
 
-  const [deactivateTarget, setDeactivateTarget] = useState<Doctor | null>(null);
+  const [deactivateTarget, setDeactivateTarget] = useState<DoctorDirectoryRow | null>(null);
   const [deactivating, setDeactivating] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [docs, activeDepts, rawSlots, rawTemplates, rawAppts, shiftsRes] = await Promise.all([
-        apiClient.getDoctors(),
-        apiClient.getDepartments(),
-        apiClient.getSlots().catch(() => [] as Slot[]),
-        apiClient.getSlotTemplates().catch(() => [] as SlotTemplate[]),
-        apiClient.getAppointments().catch(() => [] as Appointment[]),
-        apiClient.getDoctorShifts().catch(() => ({ shifts: [] as DoctorShiftConfig[] })),
-      ]);
+      const [docs, activeDepts, rawSlots, rawTemplates, rawAppts, shiftsRes, net] =
+        await Promise.all([
+          apiClient.getDoctors(),
+          apiClient.getDepartments(),
+          apiClient.getSlots().catch(() => [] as Slot[]),
+          apiClient.getSlotTemplates().catch(() => [] as SlotTemplate[]),
+          apiClient.getAppointments().catch(() => [] as Appointment[]),
+          apiClient.getDoctorShifts().catch(() => ({ shifts: [] as DoctorShiftConfig[] })),
+          globalApi.getNetwork().catch(() => null),
+        ]);
+
       const resolvedDepts = await apiClient.resolveDepartmentsForIds(
         docs.map((d) => d.department_id),
         activeDepts,
       );
-      const joinedSlots = enrichSlots(rawSlots, rawTemplates, docs, resolvedDepts);
-      const joinedAppts = enrichAppointments(rawAppts, joinedSlots, docs);
-      setDoctors(docs);
+
+      const branchList = net?.branches || [];
+      const hq = resolveHeadquartersBranch(branchList);
+      const resolvedHqId = hq?.branch_id ?? 2;
+      const branchMap = new Map(branchList.map((b) => [Number(b.branch_id), b]));
+
+      const unifiedDocs: DoctorDirectoryRow[] = docs.map((d) => ({
+        ...d,
+        branch_id: resolvedHqId,
+        branch_name: hq?.branch_name || 'CarePulse Bengaluru Headquarters',
+        country_name: hq?.country_name || 'India',
+        currency_code: hq?.currency_code || 'INR',
+        source_scope: 'HQ',
+      }));
+
+      const seenIds = new Set(unifiedDocs.map((d) => d.doctor_id));
+      for (const gd of net?.global_doctors || []) {
+        if (gd.is_active === 'N' || seenIds.has(gd.global_doctor_id)) continue;
+        seenIds.add(gd.global_doctor_id);
+        const br = branchMap.get(Number(gd.branch_id));
+        unifiedDocs.push({
+          doctor_id: gd.global_doctor_id,
+          department_id: gd.global_dept_id,
+          department_name: gd.department_name,
+          first_name: gd.first_name,
+          last_name: gd.last_name,
+          specialization: gd.specialization || '',
+          consultation_fee: Number(gd.local_consultation_fee || 0),
+          tele_consult_flag: gd.tele_consult_flag || 'N',
+          employment_type: (gd.employment_type as 'FULL_TIME' | 'PART_TIME') || 'FULL_TIME',
+          is_active: gd.is_active || 'Y',
+          branch_id: Number(gd.branch_id),
+          branch_name: gd.branch_name || br?.branch_name || `Branch #${gd.branch_id}`,
+          country_name: br?.country_name || 'Global',
+          currency_code: gd.currency_code || br?.currency_code || 'INR',
+          source_scope: 'GLOBAL',
+        });
+      }
+
+      const mergedAllDepts: Department[] = [...resolvedDepts];
+      const seenDeptIds = new Set(mergedAllDepts.map((d) => d.department_id));
+      for (const gd of net?.global_departments || []) {
+        if (seenDeptIds.has(gd.global_dept_id)) continue;
+        seenDeptIds.add(gd.global_dept_id);
+        mergedAllDepts.push({
+          department_id: gd.global_dept_id,
+          department_name: gd.department_name,
+          description: gd.description,
+          is_active: gd.is_active || 'Y',
+        });
+      }
+
+      const joinedSlots = enrichSlots(rawSlots, rawTemplates, unifiedDocs, mergedAllDepts);
+      const joinedAppts = enrichAppointments(rawAppts, joinedSlots, unifiedDocs);
+
+      setDoctors(unifiedDocs);
       setDepartments(activeDepts);
-      setAllDepartments(resolvedDepts);
+      setAllDepartments(mergedAllDepts);
+      setBranches(branchList);
+      setGlobalDepartments(net?.global_departments || []);
+      setHqBranchId(resolvedHqId);
       setSlots(joinedSlots);
       setAppointments(joinedAppts);
       setShifts(shiftsRes.shifts || []);
@@ -102,9 +191,37 @@ export function DoctorsPage() {
     [allDepartments],
   );
 
+  const modalBranchIdNum = Number(targetBranchId || hqBranchId);
+  const modalIsHqBranch = modalBranchIdNum === hqBranchId;
+  const modalBranchObj = useMemo(
+    () => branches.find((b) => Number(b.branch_id) === modalBranchIdNum) || null,
+    [branches, modalBranchIdNum],
+  );
+
+  const modalDeptOptions = useMemo(() => {
+    if (modalIsHqBranch && (!editing || editing.source_scope === 'HQ')) {
+      return departments.map((d) => ({
+        id: d.department_id,
+        name: d.department_name,
+      }));
+    }
+    return getBranchDepartments(globalDepartments, modalBranchIdNum).map((d) => ({
+      id: d.global_dept_id,
+      name: `${d.department_name} (${d.department_code})`,
+    }));
+  }, [modalIsHqBranch, editing, departments, globalDepartments, modalBranchIdNum]);
+
   const openCreate = () => {
+    const defaultBranchId =
+      user?.role === 'ADMIN' && user?.branch_id ? Number(user.branch_id) : hqBranchId;
     setEditing(null);
-    setDepartmentId(departments[0] ? String(departments[0].department_id) : '');
+    setTargetBranchId(String(defaultBranchId));
+    if (defaultBranchId === hqBranchId) {
+      setDepartmentId(departments[0] ? String(departments[0].department_id) : '');
+    } else {
+      const bDepts = getBranchDepartments(globalDepartments, defaultBranchId);
+      setDepartmentId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
+    }
     setFirstName('');
     setLastName('');
     setSpecialization('');
@@ -116,8 +233,9 @@ export function DoctorsPage() {
     setModalOpen(true);
   };
 
-  const openEdit = (doc: Doctor) => {
+  const openEdit = (doc: DoctorDirectoryRow) => {
     setEditing(doc);
+    setTargetBranchId(String(doc.branch_id));
     setDepartmentId(String(doc.department_id));
     setFirstName(doc.first_name);
     setLastName(doc.last_name);
@@ -139,33 +257,81 @@ export function DoctorsPage() {
       notify('Consultation fee must be a valid non-negative number', 'error');
       return;
     }
+    if (
+      !canAdminMutateBranch({
+        actorRole: user?.role,
+        actorBranchId: user?.branch_id,
+        targetBranchId: modalBranchIdNum,
+      })
+    ) {
+      notify('You can only add or update doctors in your assigned CarePulse branch.', 'error');
+      return;
+    }
 
     setSaving(true);
     try {
-      const payload = {
-        department_id: Number(departmentId),
-        first_name: firstName.trim(),
-        last_name: lastName.trim(),
-        specialization: specialization.trim() || undefined,
-        consultation_fee: fee,
-        tele_consult_flag: teleConsult,
-        employment_type: employmentType,
-      };
-      if (editing) {
-        await apiClient.updateDoctor(editing.doctor_id, payload);
-        notify('Doctor profile updated', 'success');
+      const isGlobalWrite = editing ? editing.source_scope === 'GLOBAL' : !modalIsHqBranch;
+      if (isGlobalWrite) {
+        if (editing) {
+          await globalApi.updateGlobalDoctor(editing.doctor_id, {
+            branch_id: modalBranchIdNum,
+            global_dept_id: Number(departmentId),
+            first_name: firstName.trim(),
+            last_name: lastName.trim(),
+            specialization: specialization.trim() || undefined,
+            local_consultation_fee: fee,
+            currency_code: modalBranchObj?.currency_code,
+            tele_consult_flag: teleConsult,
+            employment_type: employmentType,
+          });
+          notify('Branch doctor profile updated', 'success');
+        } else {
+          const created = await globalApi.createGlobalDoctor({
+            branch_id: modalBranchIdNum,
+            global_dept_id: Number(departmentId),
+            first_name: firstName.trim(),
+            last_name: lastName.trim(),
+            specialization: specialization.trim() || undefined,
+            local_consultation_fee: fee,
+            currency_code: modalBranchObj?.currency_code,
+            tele_consult_flag: teleConsult,
+            employment_type: employmentType,
+            ...(loginEmail.trim() ? { login_email: loginEmail.trim().toLowerCase() } : {}),
+            ...(initialPassword.trim() ? { initial_password: initialPassword.trim() } : {}),
+          });
+          notify(
+            created.login_email
+              ? `Branch doctor registered! Portal login: ${created.login_email}`
+              : 'Branch doctor added successfully',
+            'success',
+          );
+        }
       } else {
-        const created = await apiClient.createDoctor({
-          ...payload,
-          ...(loginEmail.trim() ? { login_email: loginEmail.trim().toLowerCase() } : {}),
-          ...(initialPassword.trim() ? { initial_password: initialPassword.trim() } : {}),
-        });
-        notify(
-          created.login_email
-            ? `Doctor registered! Portal login email: ${created.login_email}`
-            : 'Doctor added successfully',
-          'success',
-        );
+        const payload = {
+          department_id: Number(departmentId),
+          first_name: firstName.trim(),
+          last_name: lastName.trim(),
+          specialization: specialization.trim() || undefined,
+          consultation_fee: fee,
+          tele_consult_flag: teleConsult,
+          employment_type: employmentType,
+        };
+        if (editing) {
+          await apiClient.updateDoctor(editing.doctor_id, payload);
+          notify('Doctor profile updated', 'success');
+        } else {
+          const created = await apiClient.createDoctor({
+            ...payload,
+            ...(loginEmail.trim() ? { login_email: loginEmail.trim().toLowerCase() } : {}),
+            ...(initialPassword.trim() ? { initial_password: initialPassword.trim() } : {}),
+          });
+          notify(
+            created.login_email
+              ? `Doctor registered! Portal login email: ${created.login_email}`
+              : 'Doctor added successfully',
+            'success',
+          );
+        }
       }
       setModalOpen(false);
       await loadData();
@@ -178,10 +344,30 @@ export function DoctorsPage() {
 
   const handleDeactivate = async () => {
     if (!deactivateTarget) return;
+    if (
+      !canAdminMutateBranch({
+        actorRole: user?.role,
+        actorBranchId: user?.branch_id,
+        targetBranchId: deactivateTarget.branch_id,
+      })
+    ) {
+      notify('You can only deactivate doctors within your own assigned branch.', 'error');
+      return;
+    }
     setDeactivating(true);
     try {
-      await apiClient.deactivateDoctor(deactivateTarget.doctor_id);
-      notify(`Dr. ${deactivateTarget.first_name} ${deactivateTarget.last_name} deactivated`, 'success');
+      if (deactivateTarget.source_scope === 'GLOBAL') {
+        await globalApi.deactivateGlobalDoctor(
+          deactivateTarget.doctor_id,
+          deactivateTarget.branch_id,
+        );
+      } else {
+        await apiClient.deactivateDoctor(deactivateTarget.doctor_id);
+      }
+      notify(
+        `Dr. ${deactivateTarget.first_name} ${deactivateTarget.last_name} deactivated`,
+        'success',
+      );
       setDeactivateTarget(null);
       await loadData();
     } catch (err) {
@@ -191,20 +377,44 @@ export function DoctorsPage() {
     }
   };
 
+  const availableCountries = useMemo(
+    () => Array.from(new Set(doctors.map((d) => d.country_name).filter(Boolean))).sort(),
+    [doctors],
+  );
+
+  const availableBranchesForFilter = useMemo(() => {
+    const map = new Map<number, { branch_id: number; branch_name: string; country_name: string }>();
+    for (const d of doctors) {
+      if (countryFilter !== 'ALL' && d.country_name !== countryFilter) continue;
+      if (!map.has(d.branch_id)) {
+        map.set(d.branch_id, {
+          branch_id: d.branch_id,
+          branch_name: d.branch_name,
+          country_name: d.country_name,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.branch_name.localeCompare(b.branch_name));
+  }, [doctors, countryFilter]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return doctors.filter((doc) => {
+      if (countryFilter !== 'ALL' && doc.country_name !== countryFilter) return false;
+      if (branchFilter !== 'ALL' && String(doc.branch_id) !== branchFilter) return false;
       if (deptFilter !== 'ALL' && String(doc.department_id) !== deptFilter) return false;
       if (!q) return true;
       const fullName = `${doc.first_name} ${doc.last_name}`.toLowerCase();
-      const deptName = (deptMap.get(doc.department_id) || '').toLowerCase();
+      const deptName = (doc.department_name || deptMap.get(doc.department_id) || '').toLowerCase();
       return (
         fullName.includes(q) ||
         (doc.specialization || '').toLowerCase().includes(q) ||
-        deptName.includes(q)
+        deptName.includes(q) ||
+        doc.branch_name.toLowerCase().includes(q) ||
+        doc.country_name.toLowerCase().includes(q)
       );
     });
-  }, [doctors, deptFilter, search, deptMap]);
+  }, [doctors, countryFilter, branchFilter, deptFilter, search, deptMap]);
 
   const shiftByDoctorId = useMemo(
     () => new Map(shifts.map((s) => [s.doctor_id, s])),
@@ -230,7 +440,7 @@ export function DoctorsPage() {
     [inspectDoctor, slots],
   );
 
-  const columns: DataColumn<Doctor>[] = [
+  const columns: DataColumn<DoctorDirectoryRow>[] = [
     {
       key: 'name',
       header: 'Doctor',
@@ -254,11 +464,24 @@ export function DoctorsPage() {
       },
     },
     {
+      key: 'branch',
+      header: 'Branch / Country',
+      render: (row) => (
+        <div className="min-w-0">
+          <p className="truncate text-xs font-medium text-slate-800">{row.branch_name}</p>
+          <p className="text-[11px] text-slate-500">
+            {row.country_name}
+            {row.source_scope === 'HQ' ? ' · Core HQ' : ' · Global Branch'}
+          </p>
+        </div>
+      ),
+    },
+    {
       key: 'dept',
       header: 'Department',
       render: (row) => (
         <span className="text-slate-700">
-          {deptMap.get(row.department_id) || `Dept #${row.department_id}`}
+          {row.department_name || deptMap.get(row.department_id) || `Dept #${row.department_id}`}
         </span>
       ),
     },
@@ -268,11 +491,11 @@ export function DoctorsPage() {
       align: 'right',
       render: (row) => (
         <span className="font-mono text-xs font-medium text-slate-900 tabular-nums">
-          {formatCurrencyInr(row.consultation_fee)}
+          {formatGlobalCurrency(row.consultation_fee, row.currency_code)}
         </span>
       ),
     },
-        {
+    {
       key: 'rating',
       header: 'Rating',
       render: (row) => <DoctorRatingBadge rating={ratings[row.doctor_id]} />,
@@ -290,50 +513,71 @@ export function DoctorsPage() {
       key: 'actions',
       header: 'Actions',
       align: 'right',
-      render: (row: Doctor) => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setInspectDoctor(row)}
-            className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-50"
-          >
-            <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Slots</span>
-          </button>
-          {canEdit && (
+      render: (row: DoctorDirectoryRow) => {
+        const canMutateRow = canAdminMutateBranch({
+          actorRole: user?.role,
+          actorBranchId: user?.branch_id,
+          targetBranchId: row.branch_id,
+        });
+        return (
+          <div className="inline-flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => openEdit(row)}
-              aria-label={`Edit Dr. ${row.first_name} ${row.last_name}`}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              onClick={() => setInspectDoctor(row)}
+              className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-50"
             >
-              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Edit</span>
+              <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Slots</span>
             </button>
-          )}
-          {canDelete && (
-            <button
-              type="button"
-              onClick={() => setDeactivateTarget(row)}
-              aria-label={`Deactivate Dr. ${row.first_name} ${row.last_name}`}
-              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Deactivate</span>
-            </button>
-          )}
-        </div>
-      ),
+            {canEdit && canMutateRow && (
+              <button
+                type="button"
+                onClick={() => openEdit(row)}
+                aria-label={`Edit Dr. ${row.first_name} ${row.last_name}`}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Edit</span>
+              </button>
+            )}
+            {canDelete && canMutateRow && (
+              <button
+                type="button"
+                onClick={() => setDeactivateTarget(row)}
+                aria-label={`Deactivate Dr. ${row.first_name} ${row.last_name}`}
+                className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Deactivate</span>
+              </button>
+            )}
+            {(canEdit || canDelete) && !canMutateRow && (
+              <span
+                title="View only: Branch Admins can only modify doctors in their own branch"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-500"
+              >
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                <span>View Only</span>
+              </span>
+            )}
+          </div>
+        );
+      },
     },
   ];
+
+  const actorBranchName = useMemo(() => {
+    if (!user?.branch_id) return null;
+    return branches.find((b) => Number(b.branch_id) === Number(user.branch_id))?.branch_name || user.branch_name || null;
+  }, [branches, user?.branch_id, user?.branch_name]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-xl font-semibold text-slate-900">Medical Staff &amp; Doctors</h2>
+          <h2 className="text-xl font-semibold text-slate-900">Global Medical Staff &amp; Doctors</h2>
           <p className="mt-0.5 text-sm text-slate-600">
-            Active physicians, department assignments, and consultation fees from GIRISH_DOCTORS.
+            All {doctors.length} CarePulse physicians across Headquarters and international hospital branches ({availableCountries.length} countries).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -342,19 +586,22 @@ export function DoctorsPage() {
               type="button"
               onClick={() => {
                 const csv = buildCsvString(
-                  ['Doctor ID', 'Name', 'Department', 'Specialization', 'Fee INR', 'Employment', 'Tele-Consult'],
+                  ['Doctor ID', 'Name', 'Country', 'Branch', 'Department', 'Specialization', 'Fee', 'Currency', 'Employment', 'Tele-Consult'],
                   filtered.map((d) => [
                     d.doctor_id,
                     `Dr. ${d.first_name} ${d.last_name}`,
-                    deptMap.get(d.department_id) || d.department_id,
+                    d.country_name,
+                    d.branch_name,
+                    d.department_name || deptMap.get(d.department_id) || d.department_id,
                     d.specialization || '',
                     d.consultation_fee,
+                    d.currency_code,
                     d.employment_type || 'FULL_TIME',
                     d.tele_consult_flag,
                   ]),
                 );
-                downloadCsvFile('carepulse-doctors.csv', csv);
-                notify('Doctors roster exported as CSV', 'success');
+                downloadCsvFile('carepulse-global-doctors.csv', csv);
+                notify('Global doctors roster exported as CSV', 'success');
               }}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
@@ -375,40 +622,116 @@ export function DoctorsPage() {
         </div>
       </div>
 
+      {user?.role === 'ADMIN' && actorBranchName && (
+        <div className="flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs text-teal-950">
+          <Globe2 className="h-4 w-4 shrink-0 text-teal-700" aria-hidden="true" />
+          <span>
+            Viewing all doctors across every CarePulse branch worldwide. Creating, editing, or deactivating is scoped to your branch: <strong>{actorBranchName}</strong>.
+          </span>
+        </div>
+      )}
+
       <DataTable
         rows={filtered}
         columns={columns}
-        getRowKey={(row) => row.doctor_id}
+        getRowKey={(row) => `${row.source_scope}-${row.doctor_id}`}
         loading={loading}
         searchValue={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Search doctor name or specialization..."
+        searchPlaceholder="Search doctor name, branch, country, or specialization..."
         filters={
-          <select
-            aria-label="Filter by department"
-            value={deptFilter}
-            onChange={(e) => setDeptFilter(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-teal-700 focus:outline-none"
-          >
-            <option value="ALL">All Departments</option>
-            {departments.map((d) => (
-              <option key={d.department_id} value={String(d.department_id)}>
-                {d.department_name}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by country"
+              value={countryFilter}
+              onChange={(e) => {
+                setCountryFilter(e.target.value);
+                setBranchFilter('ALL');
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-teal-700 focus:outline-none"
+            >
+              <option value="ALL">All Countries ({availableCountries.length})</option>
+              {availableCountries.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by branch"
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-teal-700 focus:outline-none"
+            >
+              <option value="ALL">All Branches ({availableBranchesForFilter.length})</option>
+              {availableBranchesForFilter.map((b) => (
+                <option key={b.branch_id} value={String(b.branch_id)}>
+                  {b.branch_name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by department"
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-teal-700 focus:outline-none"
+            >
+              <option value="ALL">All Departments</option>
+              {allDepartments.map((d) => (
+                <option key={d.department_id} value={String(d.department_id)}>
+                  {d.department_name}
+                </option>
+              ))}
+            </select>
+          </div>
         }
         emptyTitle="No matching doctors"
-        emptyDescription="Adjust filters or register a doctor to this department."
+        emptyDescription="Adjust filters or register a doctor to your branch."
       />
 
       <Modal
         open={modalOpen}
         title={editing ? 'Edit Doctor Profile' : 'Register Doctor'}
-        subtitle="Updates GIRISH_DOCTORS in Oracle APEX."
+        subtitle={
+          modalIsHqBranch && (!editing || editing.source_scope === 'HQ')
+            ? 'Updates GIRISH_DOCTORS at CarePulse HQ.'
+            : `Updates GBR_GLOBAL_DOCTORS at ${modalBranchObj?.branch_name || 'selected branch'}.`
+        }
         onClose={() => setModalOpen(false)}
       >
         <form onSubmit={handleSave} className="space-y-4">
+          <div>
+            <label htmlFor="doc-branch" className="block text-sm font-medium text-slate-700">
+              Hospital Branch *
+            </label>
+            <select
+              id="doc-branch"
+              value={targetBranchId}
+              disabled={!isSuperAdmin || Boolean(editing)}
+              onChange={(e) => {
+                const nextBid = Number(e.target.value);
+                setTargetBranchId(e.target.value);
+                if (nextBid === hqBranchId) {
+                  setDepartmentId(departments[0] ? String(departments[0].department_id) : '');
+                } else {
+                  const bDepts = getBranchDepartments(globalDepartments, nextBid);
+                  setDepartmentId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
+                }
+              }}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none disabled:bg-slate-100"
+            >
+              {branches.length === 0 ? (
+                <option value={String(hqBranchId)}>CarePulse Bengaluru Headquarters</option>
+              ) : (
+                branches.map((b) => (
+                  <option key={b.branch_id} value={String(b.branch_id)}>
+                    {b.branch_name} ({b.country_name} · {b.currency_code})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="doc-first" className="block text-sm font-medium text-slate-700">
@@ -447,22 +770,26 @@ export function DoctorsPage() {
                 onChange={(e) => setDepartmentId(e.target.value)}
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
               >
-                {departments.map((d) => (
-                  <option key={d.department_id} value={String(d.department_id)}>
-                    {d.department_name}
-                  </option>
-                ))}
+                {modalDeptOptions.length === 0 ? (
+                  <option value="">Add a department to this branch first</option>
+                ) : (
+                  modalDeptOptions.map((d) => (
+                    <option key={d.id} value={String(d.id)}>
+                      {d.name}
+                    </option>
+                  ))
+                )}
                 {editing &&
-                  !departments.some((d) => d.department_id === editing.department_id) && (
+                  !modalDeptOptions.some((d) => d.id === editing.department_id) && (
                     <option value={String(editing.department_id)}>
-                      {deptMap.get(editing.department_id) || `Dept #${editing.department_id}`}
+                      {editing.department_name || deptMap.get(editing.department_id) || `Dept #${editing.department_id}`}
                     </option>
                   )}
               </select>
             </div>
             <div>
               <label htmlFor="doc-fee" className="block text-sm font-medium text-slate-700">
-                Consultation fee (INR) *
+                Consultation fee ({modalBranchObj?.currency_code || 'INR'}) *
               </label>
               <input
                 id="doc-fee"
@@ -585,7 +912,7 @@ export function DoctorsPage() {
         }
         subtitle={
           inspectDoctor
-            ? `${deptMap.get(inspectDoctor.department_id) || 'OPD'}${inspectDoctor.specialization ? ` · ${inspectDoctor.specialization}` : ''}`
+            ? `${inspectDoctor.branch_name} · ${inspectDoctor.department_name || deptMap.get(inspectDoctor.department_id) || 'OPD'}${inspectDoctor.specialization ? ` · ${inspectDoctor.specialization}` : ''}`
             : ''
         }
         onClose={() => setInspectDoctor(null)}
@@ -683,7 +1010,7 @@ export function DoctorsPage() {
         title="Deactivate doctor profile?"
         description={
           deactivateTarget
-            ? `Dr. ${deactivateTarget.first_name} ${deactivateTarget.last_name} will be marked inactive (IS_ACTIVE = 'N').`
+            ? `Dr. ${deactivateTarget.first_name} ${deactivateTarget.last_name} (${deactivateTarget.branch_name}) will be marked inactive (IS_ACTIVE = 'N').`
             : ''
         }
         confirmLabel="Deactivate"
