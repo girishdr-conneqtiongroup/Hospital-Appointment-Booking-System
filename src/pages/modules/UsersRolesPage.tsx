@@ -18,6 +18,8 @@ import type {
   Department,
   Doctor,
   GlobalBranch,
+  GlobalBranchDepartment,
+  GlobalBranchDoctor,
   ManagedUserRecord,
   PermissionAction,
   RoleName,
@@ -28,7 +30,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { buildCsvString, downloadCsvFile } from '../../utils/csv';
 import { formatDisplayDate } from '../../utils/rules';
-import { resolveHeadquartersBranch } from '../../utils/globalBranch';
+import { getBranchDepartments, resolveHeadquartersBranch } from '../../utils/globalBranch';
 import { ROLE_LABELS, hasModulePermission } from '../../utils/permissions';
 import {
   ALL_PERMISSION_ACTIONS,
@@ -49,7 +51,9 @@ export function UsersRolesPage() {
 
   const [users, setUsers] = useState<ManagedUserRecord[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
+  const [globalDoctors, setGlobalDoctors] = useState<GlobalBranchDoctor[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [globalDepartments, setGlobalDepartments] = useState<GlobalBranchDepartment[]>([]);
   const [branches, setBranches] = useState<GlobalBranch[]>([]);
   const [minPasswordLength, setMinPasswordLength] = useState(6);
   const [loading, setLoading] = useState(true);
@@ -120,7 +124,9 @@ export function UsersRolesPage() {
       ]);
       setUsers(rbacRes.users || []);
       setDoctors(docs);
+      setGlobalDoctors(netRes?.global_doctors || []);
       setDepartments(depts);
+      setGlobalDepartments(netRes?.global_departments || []);
       setBranches(netRes?.branches || []);
       setMinPasswordLength(Math.max(6, Number(policy.min_password_length || 6)));
       if (depts[0] && !docDeptId) {
@@ -136,6 +142,47 @@ export function UsersRolesPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const hqBranch = useMemo(() => resolveHeadquartersBranch(branches), [branches]);
+  const effectiveCreateBranchId = useMemo(() => {
+    if (actor?.role === 'ADMIN' && actor.branch_id) return Number(actor.branch_id);
+    if (createBranchId) return Number(createBranchId);
+    return hqBranch?.branch_id ?? 2;
+  }, [actor?.role, actor?.branch_id, createBranchId, hqBranch?.branch_id]);
+
+  const selectedCreateBranchObj = useMemo(
+    () => branches.find((b) => Number(b.branch_id) === effectiveCreateBranchId) || hqBranch || null,
+    [branches, effectiveCreateBranchId, hqBranch],
+  );
+  const isCreateHqBranch = !hqBranch || effectiveCreateBranchId === Number(hqBranch.branch_id);
+
+  const createDeptOptions = useMemo(() => {
+    if (isCreateHqBranch) {
+      return departments.map((d) => ({
+        id: d.department_id,
+        name: d.department_name,
+      }));
+    }
+    return getBranchDepartments(globalDepartments, effectiveCreateBranchId).map((gd) => ({
+      id: gd.global_dept_id,
+      name: `${gd.department_name} (${gd.department_code})`,
+    }));
+  }, [isCreateHqBranch, departments, globalDepartments, effectiveCreateBranchId]);
+
+  const linkableBranchDoctors = useMemo(() => {
+    if (isCreateHqBranch) {
+      return doctors.map((d) => ({
+        doctor_id: d.doctor_id,
+        label: `Dr. ${d.first_name} ${d.last_name} (${d.specialization || 'OPD'})`,
+      }));
+    }
+    return globalDoctors
+      .filter((gd) => Number(gd.branch_id) === effectiveCreateBranchId && gd.is_active !== 'N')
+      .map((gd) => ({
+        doctor_id: gd.global_doctor_id,
+        label: `Dr. ${gd.first_name} ${gd.last_name} (${gd.specialization || gd.department_name || 'OPD'})`,
+      }));
+  }, [isCreateHqBranch, doctors, globalDoctors, effectiveCreateBranchId]);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -174,6 +221,14 @@ export function UsersRolesPage() {
             : '';
     setCreateRole('RECEPTIONIST');
     setCreateBranchId(defaultBranch);
+    const defaultBranchNum = Number(defaultBranch || hq?.branch_id || 2);
+    const isDefaultHq = !hq || defaultBranchNum === Number(hq.branch_id);
+    if (isDefaultHq) {
+      setDocDeptId(departments[0] ? String(departments[0].department_id) : '');
+    } else {
+      const bDepts = getBranchDepartments(globalDepartments, defaultBranchNum);
+      setDocDeptId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
+    }
     setFullName('');
     setEmail('');
     setPhoneNumber('');
@@ -219,7 +274,9 @@ export function UsersRolesPage() {
           : {}),
         ...(createRole === 'DOCTOR' && createNewDoctorProfile
           ? {
-              department_id: Number(docDeptId),
+              ...(isCreateHqBranch
+                ? { department_id: Number(docDeptId) }
+                : { global_dept_id: Number(docDeptId) }),
               specialization: docSpec.trim() || 'General Medicine',
               consultation_fee: Number(docFee || 500),
             }
@@ -658,7 +715,9 @@ export function UsersRolesPage() {
         <div>
           <span className="font-semibold">RBAC Protection Policy:</span>{' '}
           <span>
-            The single Super Admin account cannot be removed, suspended, or restricted. Only the Super Admin may create Admin accounts or grant/revoke individual permission overrides.
+            {actor?.role === 'ADMIN' && actor.branch_name
+              ? `Branch Admin governance is scoped strictly to ${actor.branch_name}. Only the single Super Admin may create Admin accounts, manage other branches, or modify permission overrides.`
+              : 'The single Super Admin account cannot be removed, suspended, or restricted. Only the Super Admin may create Admin accounts or grant/revoke individual permission overrides.'}
           </span>
         </div>
       </div>
@@ -762,14 +821,27 @@ export function UsersRolesPage() {
                     : createBranchId
                 }
                 disabled={actor?.role === 'ADMIN' && Boolean(actor.branch_id)}
-                onChange={(e) => setCreateBranchId(e.target.value)}
+                onChange={(e) => {
+                  const nextBid = e.target.value;
+                  setCreateBranchId(nextBid);
+                  setDoctorId('');
+                  const nextNum = Number(nextBid);
+                  if (!hqBranch || nextNum === Number(hqBranch.branch_id)) {
+                    setDocDeptId(departments[0] ? String(departments[0].department_id) : '');
+                  } else {
+                    const bDepts = getBranchDepartments(globalDepartments, nextNum);
+                    setDocDeptId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
+                  }
+                }}
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none disabled:bg-slate-100 disabled:text-slate-700"
               >
-                {branches.map((b) => (
-                  <option key={b.branch_id} value={String(b.branch_id)}>
-                    {b.branch_name} ({b.city}, {b.country_name})
-                  </option>
-                ))}
+                {branches
+                  .filter((b) => actor?.role === 'SUPER_ADMIN' || !actor?.branch_id || Number(b.branch_id) === Number(actor.branch_id))
+                  .map((b) => (
+                    <option key={b.branch_id} value={String(b.branch_id)}>
+                      {b.branch_name} ({b.city}, {b.country_name} · {b.currency_code})
+                    </option>
+                  ))}
               </select>
               <p className="mt-1 text-xs text-slate-500">
                 {createRole === 'ADMIN'
@@ -833,7 +905,11 @@ export function UsersRolesPage() {
                     onChange={(e) => setCreateNewDoctorProfile(e.target.checked)}
                     className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
                   />
-                  <span>Create new Doctor profile in Oracle</span>
+                  <span>
+                    {isCreateHqBranch
+                      ? 'Create new Doctor profile in Oracle (HQ)'
+                      : `Create new Doctor profile in ${selectedCreateBranchObj?.branch_name || 'Branch'}`}
+                  </span>
                 </label>
               </div>
 
@@ -849,9 +925,9 @@ export function UsersRolesPage() {
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-teal-700 focus:outline-none"
                   >
                     <option value="">No linked clinical profile yet</option>
-                    {doctors.map((d) => (
+                    {linkableBranchDoctors.map((d) => (
                       <option key={d.doctor_id} value={String(d.doctor_id)}>
-                        Dr. {d.first_name} {d.last_name} ({d.specialization || 'OPD'})
+                        {d.label}
                       </option>
                     ))}
                   </select>
@@ -868,11 +944,15 @@ export function UsersRolesPage() {
                       onChange={(e) => setDocDeptId(e.target.value)}
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-700 focus:outline-none"
                     >
-                      {departments.map((d) => (
-                        <option key={d.department_id} value={String(d.department_id)}>
-                          {d.department_name}
-                        </option>
-                      ))}
+                      {createDeptOptions.length === 0 ? (
+                        <option value="">No branch departments yet</option>
+                      ) : (
+                        createDeptOptions.map((d) => (
+                          <option key={d.id} value={String(d.id)}>
+                            {d.name}
+                          </option>
+                        ))
+                      )}
                     </select>
                   </div>
                   <div>
@@ -890,7 +970,7 @@ export function UsersRolesPage() {
                   </div>
                   <div>
                     <label htmlFor="rbac-doc-fee" className="block text-xs font-medium text-slate-600">
-                      Fee (INR)
+                      Fee ({selectedCreateBranchObj?.currency_code || 'INR'})
                     </label>
                     <input
                       id="rbac-doc-fee"

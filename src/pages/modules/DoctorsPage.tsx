@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Download, Globe2, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import type {
   Appointment,
@@ -60,6 +60,7 @@ export function DoctorsPage() {
   const [search, setSearch] = useState('');
   const [countryFilter, setCountryFilter] = useState<string>('ALL');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
+  const didInitBranchFilter = useRef(false);
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const [ratings, setRatings] = useState<Record<number, DoctorRating>>({});
 
@@ -179,6 +180,13 @@ export function DoctorsPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!didInitBranchFilter.current && user?.role === 'ADMIN' && user?.branch_id) {
+      didInitBranchFilter.current = true;
+      setBranchFilter(String(user.branch_id));
+    }
+  }, [user?.role, user?.branch_id]);
 
   const deptMap = useMemo(
     () =>
@@ -731,11 +739,13 @@ export function DoctorsPage() {
               {branches.length === 0 ? (
                 <option value={String(hqBranchId)}>CarePulse Bengaluru Headquarters</option>
               ) : (
-                branches.map((b) => (
-                  <option key={b.branch_id} value={String(b.branch_id)}>
-                    {b.branch_name} ({b.country_name} · {b.currency_code})
-                  </option>
-                ))
+                branches
+                  .filter((b) => isSuperAdmin || !user?.branch_id || Number(b.branch_id) === Number(user.branch_id))
+                  .map((b) => (
+                    <option key={b.branch_id} value={String(b.branch_id)}>
+                      {b.branch_name} ({b.country_name} · {b.currency_code})
+                    </option>
+                  ))
               )}
             </select>
           </div>

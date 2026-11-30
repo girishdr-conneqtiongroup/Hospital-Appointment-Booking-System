@@ -269,4 +269,101 @@ test('canActorModifyTargetUser enforces same-branch staff isolation for ADMIN an
     ).allowed,
     false,
   );
+  // ADMIN cannot reset password for HQ/cross-branch staff, but CAN reset own branch RECEPTIONIST
+  assert.equal(
+    canActorModifyTargetUser(
+      wfAdmin,
+      { user_id: 5050, email: 'rec.wf@hospital.com', role: 'RECEPTIONIST', branch_id: 36, portal_scope: 'GLOBAL_BRANCH' },
+      'RESET_PASSWORD',
+    ).allowed,
+    true,
+  );
+  assert.equal(
+    canActorModifyTargetUser(
+      wfAdmin,
+      { user_id: 4001, email: 'rec@hospital.com', role: 'RECEPTIONIST', branch_id: 2, portal_scope: 'HQ' },
+      'RESET_PASSWORD',
+    ).allowed,
+    false,
+  );
 });
+
+test('applyConsultationTypeOverlaysPure edits and deactivates Oracle-seeded consultation types cleanly', async () => {
+  const {
+    applyConsultationTypeOverlaysPure,
+    validateBranchAdminPayload,
+    validateGlobalConsultationTypePayload,
+  } = await import('./globalBranch.ts');
+
+  const oracleTypes: GlobalConsultationType[] = [
+    {
+      global_ctype_id: 3101,
+      branch_id: 36,
+      branch_code: 'IN-BLR-WF',
+      branch_name: 'CarePulse Bengaluru Whitefield',
+      consultation_type_name: 'Cardiology OPD',
+      duration_mins: 25,
+      local_consultation_fee: 900,
+      currency_code: 'INR',
+      is_active: 'Y',
+    },
+    {
+      global_ctype_id: 3102,
+      branch_id: 3,
+      branch_code: 'AE-DXB-01',
+      branch_name: 'CarePulse Dubai Healthcare City',
+      consultation_type_name: 'Executive Checkup',
+      duration_mins: 45,
+      local_consultation_fee: 350,
+      currency_code: 'AED',
+      is_active: 'Y',
+    },
+  ];
+  const sidecarTypes: GlobalConsultationType[] = [
+    {
+      global_ctype_id: 3505,
+      branch_id: 999, // stale branch_id, should reconcile via branch_code IN-BLR-WF
+      branch_code: 'IN-BLR-WF',
+      branch_name: 'Old Name',
+      consultation_type_name: 'Pulmonology Review',
+      duration_mins: 30,
+      local_consultation_fee: 1100,
+      currency_code: 'INR',
+      is_active: 'Y',
+    },
+  ];
+
+  const result = applyConsultationTypeOverlaysPure(
+    oracleTypes,
+    sidecarTypes,
+    { 3101: { local_consultation_fee: 1050, duration_mins: 35 } },
+    [3102],
+    SAMPLE_BRANCHES,
+  );
+
+  assert.equal(result.length, 2);
+  const edited = result.find((x) => x.global_ctype_id === 3101);
+  assert.equal(edited?.local_consultation_fee, 1050);
+  assert.equal(edited?.duration_mins, 35);
+  const reconciled = result.find((x) => x.global_ctype_id === 3505);
+  assert.equal(reconciled?.branch_id, 36);
+  assert.equal(result.some((x) => x.global_ctype_id === 3102), false);
+
+  assert.equal(
+    validateGlobalConsultationTypePayload({
+      branch_id: 36,
+      consultation_type_name: 'Neuro Follow-Up',
+      duration_mins: 20,
+      local_consultation_fee: 700,
+    }),
+    null,
+  );
+  assert.ok(
+    validateBranchAdminPayload({ branch_id: 36, full_name: '', portal_email: 'bad' }) !== null,
+  );
+  assert.equal(
+    validateBranchAdminPayload({ branch_id: 36, full_name: 'Meera Nair', portal_email: 'meera@hospital.com' }),
+    null,
+  );
+});
+

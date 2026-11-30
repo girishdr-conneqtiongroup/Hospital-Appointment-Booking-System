@@ -203,8 +203,26 @@
       "phone_number": "+1-212-555-0191",
       "portal_status": "ACTIVE",
       "created_on": "2026-01-10T09:00:00.000Z"
+    },
+    {
+      "branch_admin_id": 5021,
+      "branch_id": 3,
+      "branch_code": "AE-DXB-01",
+      "branch_name": "CarePulse Dubai Healthcare City",
+      "city": "Dubai",
+      "currency_code": "AED",
+      "country_code": "AE",
+      "country_name": "United Arab Emirates",
+      "full_name": "Zayed Al Nahyan",
+      "portal_email": "admin.dubai.ops@hospital.com",
+      "username": "admin.dubai.ops",
+      "phone_number": "+971-4-500-2288",
+      "portal_status": "ACTIVE",
+      "user_id": 5021,
+      "created_on": "2026-11-30T01:16:28.684Z"
     }
   ],
+  "deactivated_branch_admin_ids": [],
   "consultation_types": [
     {
       "global_ctype_id": 3001,
@@ -285,8 +303,42 @@
       "local_consultation_fee": 285,
       "currency_code": "USD",
       "is_active": "Y"
+    },
+    {
+      "global_ctype_id": 3042,
+      "branch_id": 36,
+      "branch_code": "IN-BLR-WF",
+      "branch_name": "CarePulse Bengaluru Whitefield",
+      "country_code": "IN",
+      "country_name": "India",
+      "global_dept_id": 1221,
+      "department_name": "Neurology & Stroke Unit",
+      "consultation_type_name": "Stroke Risk Screening",
+      "description": "Comprehensive stroke risk evaluation",
+      "duration_mins": 30,
+      "local_consultation_fee": 1200,
+      "currency_code": "INR",
+      "is_active": "Y"
+    },
+    {
+      "global_ctype_id": 3043,
+      "branch_id": 3,
+      "branch_code": "AE-DXB-01",
+      "branch_name": "CarePulse Dubai Healthcare City",
+      "country_code": "AE",
+      "country_name": "United Arab Emirates",
+      "global_dept_id": 1018,
+      "department_name": "Dermatology & Laser Medicine",
+      "consultation_type_name": "Dubai Longevity Screening",
+      "description": "VIP preventive cardiac screen",
+      "duration_mins": 35,
+      "local_consultation_fee": 420,
+      "currency_code": "AED",
+      "is_active": "Y"
     }
   ],
+  "consultation_type_updates": {},
+  "deactivated_ctype_ids": [],
   "created_departments": [],
   "department_updates": {},
   "deactivated_dept_ids": [],

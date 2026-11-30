@@ -10,6 +10,10 @@ import type {
   GlobalPayment,
   GlobalSlot,
 } from '../src/types/opd.ts';
+import {
+  applyConsultationTypeOverlaysPure,
+  reconcileBranchAdminsWithBranches,
+} from '../src/utils/globalBranch.ts';
 import { SINGLE_ADMIN_EMAIL, SINGLE_ADMIN_NAME } from '../src/utils/rbac.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,7 +22,10 @@ const SIDECAR_STORE_PATH = path.join(DATA_DIR, 'global_sidecar_store.json');
 
 export interface GlobalSidecarStoreData {
   branch_admins: BranchAdminRecord[];
+  deactivated_branch_admin_ids: number[];
   consultation_types: GlobalConsultationType[];
+  consultation_type_updates: Record<number, Partial<GlobalConsultationType>>;
+  deactivated_ctype_ids: number[];
   created_departments: GlobalBranchDepartment[];
   department_updates: Record<number, Partial<GlobalBranchDepartment>>;
   deactivated_dept_ids: number[];
@@ -305,7 +312,10 @@ function createInitialStore(): GlobalSidecarStoreData {
 
   return {
     branch_admins: admins,
+    deactivated_branch_admin_ids: [],
     consultation_types: consultationTypes,
+    consultation_type_updates: {},
+    deactivated_ctype_ids: [],
     created_departments: [],
     department_updates: {},
     deactivated_dept_ids: [],
@@ -331,9 +341,19 @@ export function readGlobalSidecarStore(): GlobalSidecarStoreData {
       branch_admins: Array.isArray(raw.branch_admins) && raw.branch_admins.length > 0
         ? raw.branch_admins
         : base.branch_admins,
+      deactivated_branch_admin_ids: Array.isArray(raw.deactivated_branch_admin_ids)
+        ? raw.deactivated_branch_admin_ids
+        : [],
       consultation_types: Array.isArray(raw.consultation_types)
         ? raw.consultation_types
         : base.consultation_types,
+      consultation_type_updates:
+        raw.consultation_type_updates && typeof raw.consultation_type_updates === 'object'
+          ? raw.consultation_type_updates
+          : {},
+      deactivated_ctype_ids: Array.isArray(raw.deactivated_ctype_ids)
+        ? raw.deactivated_ctype_ids
+        : [],
       created_departments: Array.isArray(raw.created_departments) ? raw.created_departments : [],
       department_updates: raw.department_updates && typeof raw.department_updates === 'object' ? raw.department_updates : {},
       deactivated_dept_ids: Array.isArray(raw.deactivated_dept_ids) ? raw.deactivated_dept_ids : [],
@@ -356,26 +376,37 @@ export function writeGlobalSidecarStore(data: GlobalSidecarStoreData): void {
   fs.writeFileSync(SIDECAR_STORE_PATH, JSON.stringify(data, null, 2), 'utf8');
 }
 
-export function findBranchAdminByEmail(email: string): BranchAdminRecord | undefined {
+export function findBranchAdminByEmail(
+  email: string,
+  branches: import('../src/types/opd.ts').GlobalBranch[] = [],
+): BranchAdminRecord | undefined {
   const clean = email.trim().toLowerCase();
   if (!clean) return undefined;
   const store = readGlobalSidecarStore();
-  return store.branch_admins.find(
-    (a) => a.portal_email.trim().toLowerCase() === clean && a.portal_status !== 'INACTIVE',
+  const deactivatedSet = new Set(store.deactivated_branch_admin_ids.map(Number));
+  const match = store.branch_admins.find(
+    (a) =>
+      a.portal_email.trim().toLowerCase() === clean &&
+      a.portal_status !== 'INACTIVE' &&
+      !deactivatedSet.has(Number(a.branch_admin_id)),
   );
+  if (!match) return undefined;
+  return branches.length > 0 ? reconcileBranchAdminsWithBranches([match], branches)[0] : match;
 }
 
 export function upsertBranchAdmin(entry: Omit<BranchAdminRecord, 'branch_admin_id'> & { branch_admin_id?: number }): BranchAdminRecord {
   const store = readGlobalSidecarStore();
   const cleanEmail = entry.portal_email.trim().toLowerCase();
   const existingIdx = store.branch_admins.findIndex(
-    (a) => a.portal_email.trim().toLowerCase() === cleanEmail,
+    (a) =>
+      a.portal_email.trim().toLowerCase() === cleanEmail ||
+      (entry.branch_admin_id != null && Number(a.branch_admin_id) === Number(entry.branch_admin_id)),
   );
   const nextId =
     entry.branch_admin_id ||
     (existingIdx >= 0
       ? store.branch_admins[existingIdx].branch_admin_id
-      : store.branch_admins.reduce((m, a) => Math.max(m, a.branch_admin_id || 5000), 5000) + 1);
+      : store.branch_admins.reduce((m, a) => Math.max(m, a.branch_admin_id || 5100), 5100) + 1);
   const record: BranchAdminRecord = {
     ...entry,
     branch_admin_id: nextId,
@@ -383,15 +414,75 @@ export function upsertBranchAdmin(entry: Omit<BranchAdminRecord, 'branch_admin_i
     portal_email: cleanEmail,
     username: entry.username || cleanEmail.split('@')[0],
     portal_status: entry.portal_status || 'ACTIVE',
-    created_on: entry.created_on || new Date().toISOString(),
+    created_on: entry.created_on || (existingIdx >= 0 ? store.branch_admins[existingIdx].created_on : new Date().toISOString()),
   };
   if (existingIdx >= 0) {
     store.branch_admins[existingIdx] = record;
   } else {
     store.branch_admins.push(record);
   }
+  store.deactivated_branch_admin_ids = store.deactivated_branch_admin_ids.filter(
+    (id) => Number(id) !== Number(nextId),
+  );
   writeGlobalSidecarStore(store);
   return record;
+}
+
+export function updateBranchAdminRecord(
+  branchAdminId: number,
+  patch: Partial<BranchAdminRecord>,
+  fallbackEmail?: string | null,
+): BranchAdminRecord | null {
+  const store = readGlobalSidecarStore();
+  const cleanEmail = (fallbackEmail || patch.portal_email || '').trim().toLowerCase();
+  const idx = store.branch_admins.findIndex(
+    (a) =>
+      Number(a.branch_admin_id) === Number(branchAdminId) ||
+      (cleanEmail !== '' && a.portal_email.trim().toLowerCase() === cleanEmail),
+  );
+  if (idx < 0) return null;
+  const existing = store.branch_admins[idx];
+  const updated: BranchAdminRecord = {
+    ...existing,
+    ...patch,
+    branch_admin_id: Number(branchAdminId),
+  };
+  store.branch_admins[idx] = updated;
+  const trackedIds = Array.from(new Set([Number(branchAdminId), Number(existing.branch_admin_id)]));
+  if (updated.portal_status === 'INACTIVE') {
+    for (const tid of trackedIds) {
+      if (!store.deactivated_branch_admin_ids.includes(tid)) {
+        store.deactivated_branch_admin_ids.push(tid);
+      }
+    }
+  } else {
+    store.deactivated_branch_admin_ids = store.deactivated_branch_admin_ids.filter(
+      (id) => !trackedIds.includes(Number(id)),
+    );
+  }
+  writeGlobalSidecarStore(store);
+  return updated;
+}
+
+export function deactivateBranchAdminById(
+  branchAdminId: number,
+  fallbackEmail?: string | null,
+): BranchAdminRecord | null {
+  return updateBranchAdminRecord(branchAdminId, { portal_status: 'INACTIVE' }, fallbackEmail);
+}
+
+export function applyConsultationTypeOverlays(
+  baseTypes: GlobalConsultationType[],
+  branches: import('../src/types/opd.ts').GlobalBranch[] = [],
+): GlobalConsultationType[] {
+  const store = readGlobalSidecarStore();
+  return applyConsultationTypeOverlaysPure(
+    baseTypes,
+    store.consultation_types,
+    store.consultation_type_updates,
+    store.deactivated_ctype_ids,
+    branches,
+  );
 }
 
 export function applyDepartmentOverlays(baseDepts: GlobalBranchDepartment[]): GlobalBranchDepartment[] {

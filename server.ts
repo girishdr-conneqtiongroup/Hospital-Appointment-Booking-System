@@ -67,6 +67,7 @@ import {
 } from './src/utils/rbac.ts';
 import {
   mergeCoreAndGlobalAppointments,
+  reconcileBranchAdminsWithBranches,
   releaseGlobalSlotCapacityInMemory,
   resolveHeadquartersBranch,
 } from './src/utils/globalBranch.ts';
@@ -2244,15 +2245,18 @@ async function startServer() {
       let currencyCode: string | null = managedMatch.currency_code ?? null;
       let portalScope: 'HQ' | 'GLOBAL_BRANCH' | undefined = managedMatch.portal_scope;
 
-      if (managedMatch.role === 'ADMIN' && !branchId) {
-        const ba = findBranchAdminByEmail(emailInput);
+      if (managedMatch.role === 'ADMIN') {
+        const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+        const reconciledFromCatalog = catalog?.branchAdmins.find(
+          (a) => a.portal_email.trim().toLowerCase() === emailInput,
+        );
+        const ba = reconciledFromCatalog || findBranchAdminByEmail(emailInput, catalog?.branches || []);
         if (ba) {
           branchId = ba.branch_id;
           branchName = ba.branch_name ?? null;
           currencyCode = ba.currency_code ?? null;
           portalScope = ba.branch_code === 'IN-BLR-HQ' ? 'HQ' : 'GLOBAL_BRANCH';
-        } else {
-          const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+        } else if (!branchId) {
           const hqBranch = catalog ? resolveHeadquartersBranch(catalog.branches) : null;
           branchId = hqBranch?.branch_id ?? 2;
           branchName = hqBranch?.branch_name ?? 'CarePulse Bengaluru Headquarters';
@@ -2346,12 +2350,13 @@ async function startServer() {
         return;
       }
       try {
-        const [patients, users, doctors, globalDoctors, departments] = await Promise.all([
+        const [patients, users, doctors, globalDoctors, departments, globalCatalog] = await Promise.all([
           fetchOrdsItems<Patient>('patients').catch(() => [] as Patient[]),
           fetchOrdsItems<UserAccount>('users').catch(() => [] as UserAccount[]),
           fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
           fetchGlobalBranchDoctors(ORDS_BASE_URL),
           fetchOrdsItems<Department>('departments/').catch(() => [] as Department[]),
+          fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
         ]);
         const directory = buildUnifiedUsersDirectory(
           users,
@@ -2359,7 +2364,7 @@ async function startServer() {
           doctors,
           globalDoctors,
           patients,
-          readGlobalSidecarStore().branch_admins,
+          globalCatalog?.branchAdmins || readGlobalSidecarStore().branch_admins,
         );
         const dirMatch = directory.find((u) => u.email.toLowerCase() === emailInput);
         const pat = patients.find((p) => (p.email || '').trim().toLowerCase() === emailInput);
@@ -2380,7 +2385,24 @@ async function startServer() {
         let currencyCode: string | null = dirMatch?.currency_code ?? null;
         let portalScope: 'HQ' | 'GLOBAL_BRANCH' | undefined = dirMatch?.portal_scope;
 
-        if (resolvedRole === 'DOCTOR') {
+        if (resolvedRole === 'ADMIN') {
+          const ba =
+            globalCatalog?.branchAdmins.find(
+              (a) => a.portal_email.trim().toLowerCase() === emailInput,
+            ) || findBranchAdminByEmail(emailInput, globalCatalog?.branches || []);
+          if (ba) {
+            branchId = ba.branch_id;
+            branchName = ba.branch_name ?? null;
+            currencyCode = ba.currency_code ?? null;
+            portalScope = ba.branch_code === 'IN-BLR-HQ' ? 'HQ' : 'GLOBAL_BRANCH';
+          } else if (!branchId) {
+            const hqBranch = globalCatalog ? resolveHeadquartersBranch(globalCatalog.branches) : null;
+            branchId = hqBranch?.branch_id ?? 2;
+            branchName = hqBranch?.branch_name ?? 'CarePulse Bengaluru Headquarters';
+            currencyCode = hqBranch?.currency_code ?? 'INR';
+            portalScope = 'HQ';
+          }
+        } else if (resolvedRole === 'DOCTOR') {
           const d = docId && portalScope !== 'GLOBAL_BRANCH' ? doctors.find((item) => item.doctor_id === docId) : undefined;
           if (d) {
             deptId = d.department_id;
@@ -2474,7 +2496,14 @@ async function startServer() {
         const resolvedViaOverride = Boolean(
           store.user_role_overrides[normalizeUserKey(candidate.email, candidate.user_id)],
         );
-        const branchAdminMatch = findBranchAdminByEmail(candidate.email || emailInput);
+        const catalogForAdmin =
+          candidate.role === 'ADMIN' ? await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null) : null;
+        const branchAdminMatch =
+          candidate.role === 'ADMIN'
+            ? catalogForAdmin?.branchAdmins.find(
+                (a) => a.portal_email.trim().toLowerCase() === (candidate.email || emailInput).trim().toLowerCase(),
+              ) || findBranchAdminByEmail(candidate.email || emailInput, catalogForAdmin?.branches || [])
+            : undefined;
         if (
           candidate.role === 'ADMIN' &&
           !isSingleAdminUser(candidate) &&
@@ -2505,7 +2534,7 @@ async function startServer() {
             candidate.currency_code = branchAdminMatch.currency_code ?? null;
             candidate.portal_scope = branchAdminMatch.branch_code === 'IN-BLR-HQ' ? 'HQ' : 'GLOBAL_BRANCH';
           } else if (isSingleAdminUser(candidate)) {
-            const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+            const catalog = catalogForAdmin || (await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null));
             const hqBranch = catalog ? resolveHeadquartersBranch(catalog.branches) : null;
             candidate.branch_id = hqBranch?.branch_id ?? 2;
             candidate.branch_name = hqBranch?.branch_name ?? 'CarePulse Bengaluru Headquarters';
@@ -2637,7 +2666,11 @@ async function startServer() {
     let resolvedDoctor: Doctor | undefined;
     let resolvedGlobalDoctor: GlobalBranchDoctor | undefined;
     let resolvedPatient: Patient | undefined;
-    let resolvedBranchAdmin = findBranchAdminByEmail(emailInput);
+    const loginGlobalCatalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+    let resolvedBranchAdmin =
+      loginGlobalCatalog?.branchAdmins.find(
+        (a) => a.portal_email.trim().toLowerCase() === emailInput,
+      ) || findBranchAdminByEmail(emailInput, loginGlobalCatalog?.branches || []);
 
     if (!matched && ordsUnavailableOrNotFound) {
       const defaultAdminPw = process.env.DEMO_ADMIN_PASSWORD || 'Admin@123';
@@ -3237,6 +3270,17 @@ async function startServer() {
       let doctorOnLeaveToday: boolean | undefined;
       let scopedPatientCount = patients.length;
 
+      const hqBranch = globalCatalog ? resolveHeadquartersBranch(globalCatalog.branches) : null;
+      const hqBranchId = hqBranch?.branch_id ?? 2;
+      const resolvedAdminBranch =
+        user.branch_id && globalCatalog?.branches
+          ? globalCatalog.branches.find((b) => Number(b.branch_id) === Number(user.branch_id)) || null
+          : user.role === 'ADMIN'
+            ? hqBranch
+            : null;
+      let dashboardDepartments: Department[] = departments;
+      let dashboardDoctors: Doctor[] = doctors;
+
       if (user.role === 'PATIENT') {
         scopedPatientCount = 1;
         scopedAppointments = enrichedAppointments.filter((a) => a.patient_id === user.patient_id);
@@ -3366,7 +3410,83 @@ async function startServer() {
             (u) => u.doctor_name.toLowerCase() === fullDocName,
           );
         }
+      } else if (
+        user.role === 'ADMIN' &&
+        Number(user.branch_id || 0) > 0 &&
+        Number(user.branch_id) !== Number(hqBranchId)
+      ) {
+        const adminBranchId = Number(user.branch_id);
+        const branchDepts = (globalCatalog?.globalDepartments || []).filter(
+          (gd) => Number(gd.branch_id) === adminBranchId && gd.is_active !== 'N',
+        );
+        const branchDocs = (globalCatalog?.globalDoctors || []).filter(
+          (gd) => Number(gd.branch_id) === adminBranchId && gd.is_active !== 'N',
+        );
+        dashboardDepartments = branchDepts.map((gd) => ({
+          department_id: gd.global_dept_id,
+          department_code: gd.department_code,
+          department_name: gd.department_name,
+          description: gd.description ?? null,
+          is_active: gd.is_active ?? 'Y',
+        }));
+        dashboardDoctors = branchDocs.map((gd) => buildGlobalDoctorProfileAdapter(gd));
+        scopedAppointments = enrichedAppointments.filter(
+          (a) => Number(a.branch_id) === adminBranchId,
+        );
+        const branchApptIds = new Set(scopedAppointments.map((a) => a.appointment_id));
+        scopedPayments = scopedPayments.filter(
+          (p) => Number(p.branch_id) === adminBranchId || branchApptIds.has(p.appointment_id),
+        );
+        scopedTokens = tokenQueue.filter((t) => branchApptIds.has(t.appointment_id));
+        scopedPatientCount = new Set(scopedAppointments.map((a) => a.patient_id)).size;
+        const branchDocNames = new Set(
+          branchDocs.map((gd) => `${gd.first_name} ${gd.last_name}`.trim().toLowerCase()),
+        );
+        scopedUtilisation = utilisation.filter((u) =>
+          branchDocNames.has(String(u.doctor_name || '').trim().toLowerCase()),
+        );
+        allDoctorShifts = branchDocs.map((gd) =>
+          resolveDoctorShift(
+            gd.global_doctor_id,
+            templates,
+            `Dr. ${gd.first_name} ${gd.last_name}`,
+            shiftStore,
+          ),
+        );
+        const branchSlotsMapped: Slot[] = globalAllData.slots
+          .filter((s) => Number(s.branch_id) === adminBranchId && s.status !== 'CANCELLED')
+          .map((s) => ({
+            slot_id: s.slot_id,
+            doctor_id: s.doctor_id,
+            slot_date: s.slot_date,
+            start_time: s.start_time,
+            end_time: s.end_time,
+            max_patients_per_slot: s.max_patients_per_slot,
+            booked_patients: s.booked_patients,
+            status: s.status,
+            confirmed_by_doctor: s.confirmed_by_doctor ?? 'Y',
+            doctor_name: s.doctor_name,
+            department_id: s.department_id,
+            department_name: s.department_name,
+          }));
+        const branchTz =
+          globalCatalog?.branches.find((b) => Number(b.branch_id) === adminBranchId)?.timezone_iana ||
+          HOSPITAL_TIMEZONE;
+        const upcomingBranchSlots = branchSlotsMapped.filter(
+          (s) => !isSlotEndExpired(s.slot_date, s.start_time, s.end_time, new Date(), branchTz),
+        );
+        scopedSlots = (upcomingBranchSlots.length > 0 ? upcomingBranchSlots : branchSlotsMapped).slice(0, 15);
       } else {
+        const isHqAdminOnly = user.role === 'ADMIN';
+        if (isHqAdminOnly) {
+          scopedAppointments = enrichedAppointments.filter(
+            (a) => a.branch_id == null || Number(a.branch_id) === Number(hqBranchId),
+          );
+          const hqApptIds = new Set(scopedAppointments.map((a) => a.appointment_id));
+          scopedPayments = scopedPayments.filter(
+            (p) => p.branch_id == null || Number(p.branch_id) === Number(hqBranchId) || hqApptIds.has(p.appointment_id),
+          );
+        }
         const hqShifts = doctors.map((d) =>
           resolveDoctorShift(
             d.doctor_id,
@@ -3375,16 +3495,18 @@ async function startServer() {
             shiftStore,
           ),
         );
-        const globalDocShifts = (globalCatalog?.globalDoctors || [])
-          .filter((gd) => gd.is_active !== 'N')
-          .map((gd) =>
-            resolveDoctorShift(
-              gd.global_doctor_id,
-              templates,
-              `Dr. ${gd.first_name} ${gd.last_name}`,
-              shiftStore,
-            ),
-          );
+        const globalDocShifts = isHqAdminOnly
+          ? []
+          : (globalCatalog?.globalDoctors || [])
+              .filter((gd) => gd.is_active !== 'N')
+              .map((gd) =>
+                resolveDoctorShift(
+                  gd.global_doctor_id,
+                  templates,
+                  `Dr. ${gd.first_name} ${gd.last_name}`,
+                  shiftStore,
+                ),
+              );
         allDoctorShifts = [...hqShifts, ...globalDocShifts];
         const todaysOrUpcoming = enrichedSlots.filter(
           (s) =>
@@ -3407,20 +3529,32 @@ async function startServer() {
       const todaysAppointments = scopedAppointments.filter(
         (a) => getIsoDatePart(a.slot_date || a.created_on) === localTodayIso,
       );
-      const slotsToday = (user.role === 'DOCTOR' ? scopedSlots : enrichedSlots).filter(
+      const isBranchAdminNonHq =
+        user.role === 'ADMIN' &&
+        Number(user.branch_id || 0) > 0 &&
+        Number(user.branch_id) !== Number(hqBranchId);
+      const slotsToday = (user.role === 'DOCTOR' || isBranchAdminNonHq ? scopedSlots : enrichedSlots).filter(
         (s) => getIsoDatePart(s.slot_date) === localTodayIso,
       );
       const referenceSlots = slotsToday.length > 0 ? slotsToday : scopedSlots;
 
       let pendingApprovalsCount: number | null = null;
       if (shouldIncludePendingApprovalsCount(user)) {
+        const scopedDocIds =
+          user.role === 'ADMIN'
+            ? isBranchAdminNonHq
+              ? new Set(dashboardDoctors.map((d) => Number(d.doctor_id)))
+              : new Set(doctors.map((d) => Number(d.doctor_id)))
+            : null;
         const pendingShiftReqs = shiftStore.change_requests.filter(
-          (r) => r.status === 'PENDING',
+          (r) => r.status === 'PENDING' && (!scopedDocIds || scopedDocIds.has(Number(r.doctor_id))),
         ).length;
         try {
           const allLeaves = await fetchOrdsItems<DoctorLeave>('leaves');
           pendingApprovalsCount =
-            allLeaves.filter((l) => l.leave_status === 'PENDING').length + pendingShiftReqs;
+            allLeaves.filter(
+              (l) => l.leave_status === 'PENDING' && (!scopedDocIds || scopedDocIds.has(Number(l.doctor_id))),
+            ).length + pendingShiftReqs;
         } catch {
           pendingApprovalsCount = pendingShiftReqs;
         }
@@ -3443,8 +3577,8 @@ async function startServer() {
         source: 'oracle_ords',
         metrics: {
           total_patients: scopedPatientCount,
-          total_doctors: doctors.length,
-          total_departments: departments.length,
+          total_doctors: dashboardDoctors.length,
+          total_departments: dashboardDepartments.length,
           total_appointments: scopedAppointments.length,
           todays_appointments: todaysAppointments.length,
           held_appointments: scopedAppointments.filter((a) => a.status === 'HELD').length,
@@ -3471,8 +3605,8 @@ async function startServer() {
         },
         recent_appointments: scopedAppointments.slice(0, 10),
         upcoming_slots: scopedSlots.slice(0, 12),
-        departments,
-        doctors,
+        departments: dashboardDepartments,
+        doctors: dashboardDoctors,
         token_queue: scopedTokens.slice(0, 12),
         payments: scopedPayments.slice(0, 10),
         utilisation: scopedUtilisation.slice(0, 10),
@@ -3490,6 +3624,10 @@ async function startServer() {
               pending_outcome_appointments: pendingOutcomeAppointments,
             }
           : {}),
+        branch_id: resolvedAdminBranch?.branch_id ?? user.branch_id ?? null,
+        branch_name: resolvedAdminBranch?.branch_name ?? user.branch_name ?? null,
+        branch_code: resolvedAdminBranch?.branch_code ?? null,
+        branch_currency: resolvedAdminBranch?.currency_code ?? user.currency_code ?? null,
       };
 
       res.json(payload);
@@ -4330,7 +4468,19 @@ async function startServer() {
     }
     if (!requirePermission(user, res, 'SLOTS:UPDATE', 'Shift Change Requests')) return;
     const store = await loadShiftStoreHydrated();
-    res.json({ status: 'success', requests: store.change_requests });
+    let requests = store.change_requests;
+    if (user.role === 'ADMIN' && user.branch_id) {
+      const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+      const hqBranchId = catalog ? (resolveHeadquartersBranch(catalog.branches)?.branch_id ?? 2) : 2;
+      const globalDocBranch = new Map<number, number>(
+        (catalog?.globalDoctors || []).map((gd) => [Number(gd.global_doctor_id), Number(gd.branch_id)]),
+      );
+      requests = requests.filter((r) => {
+        const docBranchId = globalDocBranch.get(Number(r.doctor_id)) ?? hqBranchId;
+        return Number(docBranchId) === Number(user.branch_id);
+      });
+    }
+    res.json({ status: 'success', requests });
   });
 
   app.post('/api/admin/shift-change-requests/:id/decide', requireAuth, async (req, res) => {
@@ -4358,6 +4508,21 @@ async function startServer() {
     if (!target) {
       res.status(404).json({ status: 'error', message: 'Shift change request not found' });
       return;
+    }
+    if (user.role === 'ADMIN') {
+      const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+      const hqBranchId = catalog ? (resolveHeadquartersBranch(catalog.branches)?.branch_id ?? 2) : 2;
+      const gDoc = (catalog?.globalDoctors || []).find(
+        (gd) => Number(gd.global_doctor_id) === Number(target.doctor_id),
+      );
+      const targetBranchId = gDoc ? Number(gDoc.branch_id) : Number(hqBranchId);
+      if (!canAdminMutateBranch({ actorRole: user.role, actorBranchId: user.branch_id, targetBranchId })) {
+        res.status(403).json({
+          status: 'error',
+          message: `Cross-branch access denied: ${target.doctor_name} belongs to another branch.`,
+        });
+        return;
+      }
     }
     if (target.status !== 'PENDING') {
       res.status(400).json({ status: 'error', message: 'This shift change request has already been decided' });
@@ -5300,19 +5465,19 @@ async function startServer() {
   // ============================================================================
 
   async function loadUnifiedDirectory() {
-    const [ordsUsers, doctors, globalDoctors, patients] = await Promise.all([
+    const [ordsUsers, doctors, globalCatalog, patients] = await Promise.all([
       fetchOrdsItems<UserAccount>('users').catch(() => [] as UserAccount[]),
       fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
-      fetchGlobalBranchDoctors(ORDS_BASE_URL),
+      fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
       fetchOrdsItems<Patient>('patients').catch(() => [] as Patient[]),
     ]);
     return buildUnifiedUsersDirectory(
       ordsUsers,
       BRIDGE_ACCOUNTS,
       doctors,
-      globalDoctors,
+      globalCatalog?.globalDoctors || [],
       patients,
-      readGlobalSidecarStore().branch_admins,
+      globalCatalog?.branchAdmins || readGlobalSidecarStore().branch_admins,
     );
   }
 
@@ -5391,8 +5556,21 @@ async function startServer() {
     if (!requirePermission(user, res, 'USERS:VIEW', 'User Management Directory')) return;
     try {
       const directory = await loadUnifiedDirectory();
-      const roles = buildRoleDefinitions(directory);
-      res.json({ status: 'success', users: directory, roles });
+      const scopedUsers =
+        user.role === 'ADMIN'
+          ? directory.filter((u) => {
+              if (u.email.toLowerCase() === user.email.toLowerCase()) return true;
+              if (u.role === 'PATIENT') return true;
+              if (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN') return false;
+              const actorBranch = Number(user.branch_id || 0);
+              if (u.branch_id != null && Number(u.branch_id) > 0) {
+                return Number(u.branch_id) === actorBranch;
+              }
+              return user.portal_scope === 'HQ' && u.portal_scope !== 'GLOBAL_BRANCH';
+            })
+          : directory;
+      const roles = buildRoleDefinitions(scopedUsers);
+      res.json({ status: 'success', users: scopedUsers, roles });
     } catch (err) {
       res.status(502).json({
         status: 'error',
@@ -5406,10 +5584,10 @@ async function startServer() {
     if (!requirePermission(actor, res, 'USERS:UPDATE', 'Sync Registered Accounts to ORDS')) return;
 
     try {
-      const [ordsUsers, doctors, globalDoctors, patients] = await Promise.all([
+      const [ordsUsers, doctors, globalCatalog, patients] = await Promise.all([
         fetchOrdsItems<UserAccount>('users').catch(() => [] as UserAccount[]),
         fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]),
-        fetchGlobalBranchDoctors(ORDS_BASE_URL),
+        fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
         fetchOrdsItems<Patient>('patients').catch(() => [] as Patient[]),
       ]);
 
@@ -5417,9 +5595,9 @@ async function startServer() {
         ordsUsers,
         BRIDGE_ACCOUNTS,
         doctors,
-        globalDoctors,
+        globalCatalog?.globalDoctors || [],
         patients,
-        readGlobalSidecarStore().branch_admins,
+        globalCatalog?.branchAdmins || readGlobalSidecarStore().branch_admins,
       );
       const existingOrdsEmails = new Set(
         ordsUsers.map((u) => (u.email || '').trim().toLowerCase()).filter(Boolean),
@@ -5655,41 +5833,109 @@ async function startServer() {
       const isHqBranch = !hqBranch || Number(effectiveBranchId) === Number(hqBranch.branch_id);
 
       let linkedDoctorId: number | null = req.body?.doctor_id ? Number(req.body.doctor_id) : null;
+      const deptSelection = req.body?.global_dept_id ?? req.body?.department_id;
 
-      // Optional Doctor master creation if department_id supplied (HQ ORDS doctors)
-      if (requestedRole === 'DOCTOR' && !linkedDoctorId && req.body?.department_id && isHqBranch) {
+      // Doctor master creation: HQ ORDS doctors OR Global Branch GBR_GLOBAL_DOCTORS
+      if (requestedRole === 'DOCTOR' && !linkedDoctorId && deptSelection) {
         const cleanName = fullName.replace(/^dr\.?\s*/i, '').trim();
         const parts = cleanName.split(/\s+/);
         const firstName = parts[0] || cleanName;
         const lastName = parts.slice(1).join(' ') || 'Staff';
-        await fetchOrdsJson('doctors', {
-          method: 'POST',
-          body: JSON.stringify({
-            department_id: Number(req.body.department_id),
-            first_name: firstName,
-            last_name: lastName,
-            specialization: String(req.body?.specialization || 'General Medicine').trim(),
-            consultation_fee: Number(req.body?.consultation_fee || 500),
-            tele_consult_flag: req.body?.tele_consult_flag === 'Y' ? 'Y' : 'N',
-            employment_type: req.body?.employment_type === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME',
-          }),
-        }).catch(() => null);
+        const feeNum = Number(req.body?.consultation_fee || 500);
+        const specStr = String(req.body?.specialization || 'General Medicine').trim();
+        const teleFlag = req.body?.tele_consult_flag === 'Y' ? 'Y' : 'N';
+        const empType = req.body?.employment_type === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME';
 
-        const refreshedDocs = await fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]);
-        const matchedDoc = refreshedDocs
-          .filter(
-            (d) =>
-              d.first_name.trim().toLowerCase() === firstName.toLowerCase() &&
-              d.last_name.trim().toLowerCase() === lastName.toLowerCase(),
-          )
-          .sort((a, b) => b.doctor_id - a.doctor_id)[0];
-        if (matchedDoc) {
-          linkedDoctorId = matchedDoc.doctor_id;
+        if (isHqBranch) {
+          await fetchOrdsJson('doctors', {
+            method: 'POST',
+            body: JSON.stringify({
+              department_id: Number(deptSelection),
+              first_name: firstName,
+              last_name: lastName,
+              specialization: specStr,
+              consultation_fee: feeNum,
+              tele_consult_flag: teleFlag,
+              employment_type: empType,
+            }),
+          }).catch(() => null);
+
+          const refreshedDocs = await fetchOrdsItems<Doctor>('doctors').catch(() => [] as Doctor[]);
+          const matchedDoc = refreshedDocs
+            .filter(
+              (d) =>
+                d.first_name.trim().toLowerCase() === firstName.toLowerCase() &&
+                d.last_name.trim().toLowerCase() === lastName.toLowerCase(),
+            )
+            .sort((a, b) => b.doctor_id - a.doctor_id)[0];
+          if (matchedDoc) {
+            linkedDoctorId = matchedDoc.doctor_id;
+          }
+        } else {
+          const globalBaseUrl = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
+          const remoteGDoc = await fetch(`${globalBaseUrl}/global-doctors`, {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              branch_id: Number(effectiveBranchId),
+              global_dept_id: Number(deptSelection),
+              first_name: firstName,
+              last_name: lastName,
+              specialization: specStr,
+              local_consultation_fee: feeNum,
+              currency_code: targetBranch?.currency_code || 'INR',
+              tele_consult_flag: teleFlag,
+              employment_type: empType,
+              actor_role: actor.role,
+              actor_branch_id: actor.branch_id ?? null,
+              actor_name: actor.full_name,
+            }),
+            signal: AbortSignal.timeout(10_000),
+          })
+            .then((r) => (r.ok ? (r.json() as Promise<{ global_doctor_id?: number }>) : null))
+            .catch(() => null);
+
+          if (remoteGDoc?.global_doctor_id) {
+            linkedDoctorId = Number(remoteGDoc.global_doctor_id);
+          } else {
+            const sidecar = readGlobalSidecarStore();
+            const maxId = Math.max(
+              2000,
+              ...(globalCatalog?.globalDoctors || []).map((d) => Number(d.global_doctor_id || 2000)),
+              ...sidecar.created_doctors.map((d) => Number(d.global_doctor_id || 2000)),
+            );
+            linkedDoctorId = maxId + 1;
+            const deptMeta = (globalCatalog?.globalDepartments || []).find(
+              (gd) => Number(gd.global_dept_id) === Number(deptSelection),
+            );
+            sidecar.created_doctors.push({
+              global_doctor_id: linkedDoctorId,
+              branch_id: Number(effectiveBranchId),
+              branch_code: targetBranch?.branch_code || `BR-${effectiveBranchId}`,
+              branch_name: targetBranch?.branch_name || `Branch #${effectiveBranchId}`,
+              city: targetBranch?.city || '',
+              country_name: targetBranch?.country_name || '',
+              global_dept_id: Number(deptSelection),
+              department_name: deptMeta?.department_name || specStr,
+              first_name: firstName,
+              last_name: lastName,
+              specialization: specStr,
+              local_consultation_fee: feeNum,
+              currency_code: targetBranch?.currency_code || 'INR',
+              tele_consult_flag: teleFlag as 'Y' | 'N',
+              employment_type: empType as 'FULL_TIME' | 'PART_TIME',
+              is_active: 'Y',
+            });
+            writeGlobalSidecarStore(sidecar);
+          }
         }
       }
 
       const usernameSlug = email.split('@')[0].replace(/[^a-z0-9._-]/g, '.');
-      const nextId = 5000 + store.managed_users.length + Math.floor(Math.random() * 500);
+      const nextId =
+        !isHqBranch && requestedRole === 'DOCTOR' && linkedDoctorId
+          ? 100000 + linkedDoctorId
+          : 5000 + store.managed_users.length + Math.floor(Math.random() * 500);
       const formattedName =
         requestedRole === 'DOCTOR' && !/^dr\.?\s/i.test(fullName) ? `Dr. ${fullName}` : fullName;
 
@@ -5718,7 +5964,27 @@ async function startServer() {
       writeRbacStore(store);
 
       if (requestedRole === 'ADMIN') {
+        const globalBaseUrl = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
+        const remoteBa = await fetch(`${globalBaseUrl}/branch-admins`, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            branch_id: targetBranch?.branch_id ?? effectiveBranchId,
+            full_name: formattedName,
+            portal_email: email,
+            username: usernameSlug,
+            phone_number: phoneNumber,
+            created_by: actor.full_name,
+            actor_role: actor.role,
+            actor_branch_id: actor.branch_id ?? null,
+            actor_name: actor.full_name,
+          }),
+          signal: AbortSignal.timeout(8_000),
+        })
+          .then((r) => (r.ok ? (r.json() as Promise<{ branch_admin_id?: number }>) : null))
+          .catch(() => null);
         upsertBranchAdmin({
+          ...(remoteBa?.branch_admin_id ? { branch_admin_id: Number(remoteBa.branch_admin_id) } : {}),
           user_id: nextId,
           branch_id: targetBranch?.branch_id ?? effectiveBranchId,
           branch_code: targetBranch?.branch_code || `BR-${effectiveBranchId}`,
@@ -7279,10 +7545,10 @@ async function startServer() {
         if (user.role === 'ADMIN') {
           const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
           const hqBranchId = catalog ? (resolveHeadquartersBranch(catalog.branches)?.branch_id ?? 2) : 2;
-          if (user.branch_id != null && Number(user.branch_id) !== Number(hqBranchId)) {
+          if (Number(user.branch_id || 0) !== Number(hqBranchId)) {
             res.status(403).json({
               status: 'error',
-              message: `Cross-branch access denied: HQ records can only be modified by the HQ Admin or Super Admin (your branch is #${user.branch_id}).`,
+              message: `Cross-branch access denied: HQ records can only be modified by the HQ Admin or Super Admin (your branch is #${user.branch_id ?? 'unassigned'}).`,
             });
             return;
           }
@@ -7305,10 +7571,10 @@ async function startServer() {
         if (user.role === 'ADMIN') {
           const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
           const hqBranchId = catalog ? (resolveHeadquartersBranch(catalog.branches)?.branch_id ?? 2) : 2;
-          if (user.branch_id != null && Number(user.branch_id) !== Number(hqBranchId)) {
+          if (Number(user.branch_id || 0) !== Number(hqBranchId)) {
             res.status(403).json({
               status: 'error',
-              message: `Cross-branch access denied: HQ doctors can only be modified by the HQ Admin or Super Admin (your branch is #${user.branch_id}).`,
+              message: `Cross-branch access denied: HQ doctors can only be modified by the HQ Admin or Super Admin (your branch is #${user.branch_id ?? 'unassigned'}).`,
             });
             return;
           }
@@ -8292,6 +8558,21 @@ async function startServer() {
       const leaveId = Number(subPath.split('/')[1]);
       const leavesList = await fetchOrdsItems<DoctorLeave>('leaves').catch(() => [] as DoctorLeave[]);
       const matchedLeave = leavesList.find((l) => l.leave_id === leaveId) || null;
+      if (user.role === 'ADMIN' && matchedLeave) {
+        const catalog = await fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null);
+        const hqBranchId = catalog ? (resolveHeadquartersBranch(catalog.branches)?.branch_id ?? 2) : 2;
+        const gDoc = (catalog?.globalDoctors || []).find(
+          (gd) => Number(gd.global_doctor_id) === Number(matchedLeave.doctor_id),
+        );
+        const targetBranchId = gDoc ? Number(gDoc.branch_id) : Number(hqBranchId);
+        if (!canAdminMutateBranch({ actorRole: user.role, actorBranchId: user.branch_id, targetBranchId })) {
+          res.status(403).json({
+            status: 'error',
+            message: 'Cross-branch access denied: Branch Admins can only decide leave requests for doctors in their own branch.',
+          });
+          return;
+        }
+      }
       pendingLeaveDecisionContext = {
         leave_id: leaveId,
         leave: matchedLeave,

@@ -210,6 +210,11 @@ export function AppShell({
               <span aria-hidden="true">·</span>
               <span className="truncate">{user.username}</span>
             </div>
+            {(user.role === 'SUPER_ADMIN' || user.branch_name) && (
+              <div className="mt-1 truncate text-[11px] font-medium text-teal-800">
+                {user.role === 'SUPER_ADMIN' ? 'All Global Branches' : user.branch_name}
+              </div>
+            )}
           </div>
         </div>
         <button
@@ -268,6 +273,12 @@ export function AppShell({
                 <h1 className="truncate text-base font-semibold text-slate-900">
                   {activeLabel}
                 </h1>
+                {user.role === 'ADMIN' && user.branch_name && (
+                  <span className="hidden md:inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-900 whitespace-nowrap">
+                    <Hospital className="h-3 w-3 text-teal-700" aria-hidden="true" />
+                    <span className="max-w-[200px] truncate">{user.branch_name}</span>
+                  </span>
+                )}
               </div>
             </div>
 

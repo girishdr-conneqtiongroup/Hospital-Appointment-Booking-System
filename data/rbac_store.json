@@ -115,6 +115,7 @@
       "GEOGRAPHIC_ANALYTICS:EXPORT",
       "USERS:VIEW",
       "USERS:CREATE",
+      "USERS:UPDATE",
       "ROLES:VIEW"
     ],
     "DOCTOR": [
@@ -229,10 +230,47 @@
     "rahul.singh@email.com": "ACTIVE",
     "sneha.reddy@email.com": "ACTIVE",
     "test.patient1@example.com": "ACTIVE",
-    "vandhana.m@example.com": "ACTIVE"
+    "vandhana.m@example.com": "ACTIVE",
+    "admin.blr.wf@hospital.com": "ACTIVE",
+    "rohan.kulkarni.wf@hospital.com": "ACTIVE",
+    "admin.dubai.ops@hospital.com": "ACTIVE"
   },
   "user_role_overrides": {},
-  "managed_users": [],
+  "managed_users": [
+    {
+      "user_id": 102221,
+      "username": "rohan.kulkarni.wf.2221",
+      "email": "rohan.kulkarni.wf@hospital.com",
+      "full_name": "Dr. Rohan Kulkarni",
+      "phone_number": null,
+      "role": "DOCTOR",
+      "password_hash": "10995f59d1eed03f62f063bc66d83d09:41ac0fe37d80c295b4a1bf12b4498cd076c3cfe180c3414e3ef03a8b0a719878c90513d831ed8445794d65568ef311a26be445f0c8a0f97ec88ce3f636bda02c",
+      "doctor_id": 2221,
+      "global_doctor_id": 2221,
+      "patient_id": null,
+      "branch_id": 36,
+      "branch_name": "CarePulse Bengaluru Whitefield",
+      "currency_code": "INR",
+      "portal_scope": "GLOBAL_BRANCH",
+      "created_on": "2026-11-30T01:14:02.702Z"
+    },
+    {
+      "user_id": 5021,
+      "username": "admin.dubai.ops",
+      "email": "admin.dubai.ops@hospital.com",
+      "full_name": "Zayed Al Nahyan",
+      "phone_number": "+971-4-500-2288",
+      "role": "ADMIN",
+      "password_hash": "91019cc0cbe073477b8537d49a2ed797:2e51b2aa766ef733714bee748c467b84325db13448ef4a02cef60ae8008131622833c792580317b6dbe436ac8935d160ca9b40bc83f788d10fea7c295935b1f7",
+      "doctor_id": null,
+      "patient_id": null,
+      "branch_id": 3,
+      "branch_name": "CarePulse Dubai Healthcare City",
+      "currency_code": "AED",
+      "portal_scope": "GLOBAL_BRANCH",
+      "created_on": "2026-11-30T01:16:28.781Z"
+    }
+  ],
   "password_overrides": {
     "kavitha.krishnamurthy@hospital.com": "86f75fd34f9e56f2d2a7bbe4eb0fabe6:e2f172a2a37373e0c79012bff9a34915ef3d73bdddbe692e75b0799d584c285c24dc4cad6531e40832a0355347f6f4e10bfedd631efc65ef436240d8538ec78e",
     "alistair.finch@hospital.com": "9b37c1b223dc66675eddea4d99e3618e:a051cd6435d97c99e0d77a304cc373cce4077ef050e9ea45106959cbbec9fce10d523e8fa0fb5f9f2c824702b6f857bdbf1fcfae09b214858c5854c1e87a7337",
@@ -296,7 +334,10 @@
     "rahul.singh@email.com": "b7c003e177b42564474afd5a654af5aa:dd2149bfc1f933bddd3a4eb7c1511944da03b0188db20e70d9bdffdcd9032efbd20b867f3c86b0c75eee50dbb2ffea8af7172aaae1096b39495f6c7c6622bcd9",
     "sneha.reddy@email.com": "7765d9f1383fd5313749547e5bf0e201:df128b0acb524ac86b6b9aaa76e735871265e5d66dec27e6cee11d21346ca3dc39d699fe105f7296702236988550a66b195b1ec18adc7f142b443806a64da1eb",
     "test.patient1@example.com": "ce7f21b1993fa1f37b8126a25be170fe:46f66e07f4cf9fb11874d95d62f5ab1826386559e741d8e9dd2fdf0780813c97e6688882c56a9e36ffaedf4505cbf8cdb0f78e5d0ab35c319b982c6788ee25e6",
-    "vandhana.m@example.com": "f14c36e100247bf32aa4b0a3b7cc084b:67f39cfcf17fcf026853f3273819de5af08765dbaecbf00e6b7c2e5eac315b97ca09d1d0d713dfa4a6a8df1979ea7cb22b1e4b0d510c5b7812aa4c96a1d0b21c"
+    "vandhana.m@example.com": "f14c36e100247bf32aa4b0a3b7cc084b:67f39cfcf17fcf026853f3273819de5af08765dbaecbf00e6b7c2e5eac315b97ca09d1d0d713dfa4a6a8df1979ea7cb22b1e4b0d510c5b7812aa4c96a1d0b21c",
+    "admin.blr.wf@hospital.com": "ba023a4e52971afaaa8e19cc771c01ce:e2634d34a2c12748a0eb204fd23db08497d5b8f525ec71c41dfe8fd40b64d4240ecebfd5f5a1f4ef270cd5be56dfdebb04f172662756e93fae06155e52306225",
+    "rohan.kulkarni.wf@hospital.com": "10995f59d1eed03f62f063bc66d83d09:41ac0fe37d80c295b4a1bf12b4498cd076c3cfe180c3414e3ef03a8b0a719878c90513d831ed8445794d65568ef311a26be445f0c8a0f97ec88ce3f636bda02c",
+    "admin.dubai.ops@hospital.com": "91019cc0cbe073477b8537d49a2ed797:2e51b2aa766ef733714bee748c467b84325db13448ef4a02cef60ae8008131622833c792580317b6dbe436ac8935d160ca9b40bc83f788d10fea7c295935b1f7"
   },
   "security_settings": {
     "max_failed_login_attempts": 5,

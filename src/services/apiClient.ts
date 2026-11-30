@@ -737,6 +737,7 @@ export const apiClient = {
     phone_number?: string;
     doctor_id?: number | null;
     department_id?: number;
+    global_dept_id?: number;
     branch_id?: number | null;
     specialization?: string;
     consultation_fee?: number;

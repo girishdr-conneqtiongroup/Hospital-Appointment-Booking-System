@@ -213,6 +213,43 @@ export const globalApi = {
     return (await callGlobal<{ items?: BranchAdminRecord[] }>('branch-admins')).items ?? [];
   },
 
+  assignBranchAdmin(input: {
+    branch_id: number;
+    full_name: string;
+    portal_email: string;
+    phone_number?: string;
+    password?: string;
+  }) {
+    return callGlobal<{ status: string; branch_admin?: BranchAdminRecord }>('branch-admins', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateBranchAdmin(
+    branchAdminId: number,
+    input: {
+      branch_id?: number;
+      full_name?: string;
+      phone_number?: string | null;
+      portal_status?: 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+    },
+  ) {
+    return callGlobal<{ status: string; branch_admin?: BranchAdminRecord }>(
+      `branch-admins/${branchAdminId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  deactivateBranchAdmin(branchAdminId: number) {
+    return callGlobal<{ status: string; message?: string }>(`branch-admins/${branchAdminId}`, {
+      method: 'DELETE',
+    });
+  },
+
   async getGlobalConsultationTypes(branchId?: number): Promise<GlobalConsultationType[]> {
     const qs = branchId ? `?branch_id=${branchId}` : '';
     return (

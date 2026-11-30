@@ -281,6 +281,7 @@ export const DEFAULT_ROLE_PERMISSION_MATRIX: Record<RoleName, string[]> = {
     'GEOGRAPHIC_ANALYTICS:EXPORT',
     'USERS:VIEW',
     'USERS:CREATE',
+    'USERS:UPDATE',
     'ROLES:VIEW',
   ],
   DOCTOR: [

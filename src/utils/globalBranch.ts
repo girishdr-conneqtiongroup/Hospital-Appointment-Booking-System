@@ -646,3 +646,67 @@ export function filterGlobalConsultationTypes(
   });
 }
 
+export function applyConsultationTypeOverlaysPure(
+  baseTypes: GlobalConsultationType[],
+  sidecarTypes: GlobalConsultationType[],
+  updates: Record<number, Partial<GlobalConsultationType>> = {},
+  deactivatedIds: number[] = [],
+  branches: GlobalBranch[] = [],
+): GlobalConsultationType[] {
+  const deactivated = new Set(deactivatedIds.map(Number));
+  const merged = new Map<number, GlobalConsultationType>();
+  for (const ct of sidecarTypes) {
+    merged.set(Number(ct.global_ctype_id), ct);
+  }
+  for (const ct of baseTypes) {
+    const id = Number(ct.global_ctype_id);
+    merged.set(id, { ...(merged.get(id) || {}), ...ct });
+  }
+  const overlaid = Array.from(merged.values())
+    .map((ct) => {
+      const patch = updates[Number(ct.global_ctype_id)];
+      return patch ? { ...ct, ...patch } : ct;
+    })
+    .filter((ct) => !deactivated.has(Number(ct.global_ctype_id)) && ct.is_active !== 'N');
+
+  return branches.length > 0 ? reconcileConsultationTypesWithBranches(overlaid, branches) : overlaid;
+}
+
+export function validateGlobalConsultationTypePayload(input: {
+  branch_id?: number | string;
+  consultation_type_name?: string;
+  duration_mins?: number | string;
+  local_consultation_fee?: number | string | null;
+}): string | null {
+  if (!Number(input.branch_id)) return 'Select a hospital branch.';
+  if (!input.consultation_type_name?.trim()) return 'Consultation type name is required.';
+  const dur = Number(input.duration_mins);
+  if (!Number.isFinite(dur) || dur < 5 || dur > 240) {
+    return 'Duration must be between 5 and 240 minutes.';
+  }
+  if (
+    input.local_consultation_fee !== undefined &&
+    input.local_consultation_fee !== null &&
+    input.local_consultation_fee !== ''
+  ) {
+    const fee = Number(input.local_consultation_fee);
+    if (!Number.isFinite(fee) || fee < 0) {
+      return 'Consultation fee must be 0 or higher.';
+    }
+  }
+  return null;
+}
+
+export function validateBranchAdminPayload(input: {
+  branch_id?: number | string;
+  full_name?: string;
+  portal_email?: string;
+}): string | null {
+  if (!Number(input.branch_id)) return 'Select a target hospital branch.';
+  if (!input.full_name?.trim()) return 'Branch Administrator full name is required.';
+  const email = String(input.portal_email || '').trim().toLowerCase();
+  if (!email || !email.includes('@')) return 'Valid Branch Administrator email ID is required.';
+  return null;
+}
+
+

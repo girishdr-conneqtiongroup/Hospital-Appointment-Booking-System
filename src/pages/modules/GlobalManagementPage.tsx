@@ -1,18 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   Building2,
   Globe2,
   Hospital,
   Link2,
+  Lock,
   MapPin,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Stethoscope,
+  Trash2,
 } from 'lucide-react';
 import type {
+  BranchAdminRecord,
   Department,
   Doctor,
+  GlobalBranchDepartment,
+  GlobalBranchDoctor,
+  GlobalConsultationType,
   GlobalNetworkPayload,
   RouteKey,
 } from '../../types/opd';
@@ -20,26 +29,40 @@ import { apiClient } from '../../services/apiClient';
 import { globalApi } from '../../services/globalApi';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { canAdminMutateBranch } from '../../utils/rbac';
 import {
   BRANCH_TIER_LABELS,
   filterBranchesByHierarchy,
   filterCitiesByStateOrCountry,
+  filterGlobalConsultationTypes,
   filterStatesByCountry,
   formatGlobalCurrency,
   getBranchDepartments,
+  validateBranchAdminPayload,
   validateCreateBranchPayload,
   validateCreateCityPayload,
   validateCreateCountryPayload,
   validateCreateGlobalDepartmentPayload,
   validateCreateGlobalDoctorPayload,
   validateCreateStatePayload,
+  validateGlobalConsultationTypePayload,
 } from '../../utils/globalBranch';
 import { getCountryVisual } from '../../utils/globalBranchMedia';
 import { Modal } from '../../components/common/Modal';
+import { ConfirmDialog } from '../../components/layout/ConfirmDialog';
+import { StatusIndicator } from '../../components/layout/StatusIndicator';
 import { PersonAvatar } from '../../components/common/PersonAvatar';
 import { DashboardSkeleton } from '../../components/layout/SkeletonBlock';
 
-type ManagementTab = 'countries' | 'states' | 'cities' | 'branches' | 'departments' | 'doctors';
+type ManagementTab =
+  | 'countries'
+  | 'states'
+  | 'cities'
+  | 'branches'
+  | 'departments'
+  | 'consultation-types'
+  | 'doctors'
+  | 'branch-admins';
 
 interface GlobalManagementPageProps {
   onNavigate: (route: RouteKey) => void;
@@ -67,7 +90,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     user?.role === 'ADMIN' && user?.branch_id ? String(user.branch_id) : 'ALL',
   );
 
-  // Active create modal
+  // Active create/edit modal
   const [createModal, setCreateModal] = useState<
     | null
     | 'country'
@@ -75,11 +98,25 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     | 'city'
     | 'branch'
     | 'department'
+    | 'consultation-type'
     | 'doctor'
+    | 'branch-admin'
     | 'assign-hq-dept'
     | 'assign-hq-doc'
   >(null);
   const [submitting, setSubmitting] = useState(false);
+  const [editingDept, setEditingDept] = useState<GlobalBranchDepartment | null>(null);
+  const [editingCtype, setEditingCtype] = useState<GlobalConsultationType | null>(null);
+  const [editingDoc, setEditingDoc] = useState<GlobalBranchDoctor | null>(null);
+  const [editingAdmin, setEditingAdmin] = useState<BranchAdminRecord | null>(null);
+  const [deactivateRequest, setDeactivateRequest] = useState<
+    | null
+    | { kind: 'department'; item: GlobalBranchDepartment }
+    | { kind: 'consultation-type'; item: GlobalConsultationType }
+    | { kind: 'doctor'; item: GlobalBranchDoctor }
+    | { kind: 'branch-admin'; item: BranchAdminRecord }
+  >(null);
+  const [deactivating, setDeactivating] = useState(false);
 
   // Country form
   const [countryCode, setCountryCode] = useState('');
@@ -139,6 +176,22 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
   const [docLoginEmail, setDocLoginEmail] = useState('');
   const [docInitPassword, setDocInitPassword] = useState('Doctor@123');
 
+  // Global Consultation Type form
+  const [ctypeBranchId, setCtypeBranchId] = useState('');
+  const [ctypeDeptId, setCtypeDeptId] = useState('');
+  const [ctypeName, setCtypeName] = useState('');
+  const [ctypeDesc, setCtypeDesc] = useState('');
+  const [ctypeDuration, setCtypeDuration] = useState('25');
+  const [ctypeFee, setCtypeFee] = useState('500');
+
+  // Branch Admin form (SUPER_ADMIN only)
+  const [adminBranchId, setAdminBranchId] = useState('');
+  const [adminFullName, setAdminFullName] = useState('');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPhone, setAdminPhone] = useState('');
+  const [adminPassword, setAdminPassword] = useState('Admin@123');
+  const [adminStatus, setAdminStatus] = useState<'ACTIVE' | 'INACTIVE' | 'SUSPENDED'>('ACTIVE');
+
   // Assign HQ dept/doc forms
   const [assignBranchId, setAssignBranchId] = useState('');
   const [assignHqDeptId, setAssignHqDeptId] = useState('');
@@ -175,7 +228,8 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       activeTab === 'countries' ||
       activeTab === 'states' ||
       activeTab === 'cities' ||
-      activeTab === 'branches'
+      activeTab === 'branches' ||
+      activeTab === 'branch-admins'
     ) {
       setActiveTab('departments');
     }
@@ -187,6 +241,8 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
   const branches = network?.branches ?? [];
   const globalDepartments = network?.global_departments ?? [];
   const globalDoctors = network?.global_doctors ?? [];
+  const globalConsultationTypes = network?.global_consultation_types ?? [];
+  const branchAdmins = network?.branch_admins ?? [];
   const manageableBranches = useMemo(
     () =>
       isBranchAdmin && user?.branch_id
@@ -209,12 +265,18 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
         modal === 'state' ||
         modal === 'city' ||
         modal === 'branch' ||
+        modal === 'branch-admin' ||
         modal === 'assign-hq-dept' ||
         modal === 'assign-hq-doc')
     ) {
-      notify('Only the Super Admin can manage global geography or cross-branch assignments.', 'error');
+      notify('Only the Super Admin can manage global geography, Branch Admins, or cross-branch assignments.', 'error');
       return;
     }
+    setEditingDept(null);
+    setEditingCtype(null);
+    setEditingDoc(null);
+    setEditingAdmin(null);
+
     const firstCountry = countries[0];
     const firstCountryId = firstCountry ? String(firstCountry.country_id) : '';
     const firstState = filterStatesByCountry(states, firstCountryId)[0];
@@ -266,9 +328,24 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       setDeptDesc('');
       setDeptFee('500');
       setDeptSpecialized('Y');
+    } else if (modal === 'consultation-type') {
+      const branchPool = manageableBranches.length > 0 ? manageableBranches : branches;
+      const preferred =
+        (filterBranchId !== 'ALL' && branchPool.find((b) => String(b.branch_id) === filterBranchId)) ||
+        branchPool.find((b) => getBranchDepartments(globalDepartments, b.branch_id).length > 0) ||
+        firstBranch;
+      const bid = assignedBranchIdStr || (preferred ? String(preferred.branch_id) : '');
+      setCtypeBranchId(bid);
+      const bDepts = getBranchDepartments(globalDepartments, Number(bid));
+      setCtypeDeptId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
+      setCtypeName('');
+      setCtypeDesc('');
+      setCtypeDuration('25');
+      setCtypeFee('500');
     } else if (modal === 'doctor') {
       const branchPool = manageableBranches.length > 0 ? manageableBranches : branches;
       const branchWithDepts =
+        (filterBranchId !== 'ALL' && branchPool.find((b) => String(b.branch_id) === filterBranchId)) ||
         branchPool.find((b) => getBranchDepartments(globalDepartments, b.branch_id).length > 0) ||
         firstBranch;
       const bid = assignedBranchIdStr || (branchWithDepts ? String(branchWithDepts.branch_id) : '');
@@ -283,6 +360,13 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       setDocEmployment('FULL_TIME');
       setDocLoginEmail('');
       setDocInitPassword('Doctor@123');
+    } else if (modal === 'branch-admin') {
+      setAdminBranchId(firstBranch ? String(firstBranch.branch_id) : '');
+      setAdminFullName('');
+      setAdminEmail('');
+      setAdminPhone('');
+      setAdminPassword('Admin@123');
+      setAdminStatus('ACTIVE');
     } else if (modal === 'assign-hq-dept') {
       setAssignBranchId(firstBranch ? String(firstBranch.branch_id) : '');
       setAssignHqDeptId(coreDepts[0] ? String(coreDepts[0].department_id) : '');
@@ -294,6 +378,51 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       setAssignPrimary('N');
     }
     setCreateModal(modal);
+  };
+
+  const openEditDepartment = (dept: GlobalBranchDepartment) => {
+    setEditingDept(dept);
+    setDeptBranchId(String(dept.branch_id));
+    setDeptCode(dept.department_code);
+    setDeptName(dept.department_name);
+    setDeptDesc(dept.description || '');
+    setDeptFee(dept.local_consultation_fee != null ? String(dept.local_consultation_fee) : '');
+    setDeptSpecialized(dept.is_specialized === 'N' ? 'N' : 'Y');
+    setCreateModal('department');
+  };
+
+  const openEditConsultationType = (ct: GlobalConsultationType) => {
+    setEditingCtype(ct);
+    setCtypeBranchId(String(ct.branch_id));
+    setCtypeDeptId(ct.global_dept_id ? String(ct.global_dept_id) : '');
+    setCtypeName(ct.consultation_type_name);
+    setCtypeDesc(ct.description || '');
+    setCtypeDuration(String(ct.duration_mins || 25));
+    setCtypeFee(ct.local_consultation_fee != null ? String(ct.local_consultation_fee) : '0');
+    setCreateModal('consultation-type');
+  };
+
+  const openEditDoctor = (doc: GlobalBranchDoctor) => {
+    setEditingDoc(doc);
+    setDocBranchId(String(doc.branch_id));
+    setDocDeptId(String(doc.global_dept_id || ''));
+    setDocFirstName(doc.first_name);
+    setDocLastName(doc.last_name);
+    setDocSpec(doc.specialization || '');
+    setDocFee(String(doc.local_consultation_fee || 500));
+    setDocTele(doc.tele_consult_flag === 'N' ? 'N' : 'Y');
+    setDocEmployment(doc.employment_type || 'FULL_TIME');
+    setCreateModal('doctor');
+  };
+
+  const openEditBranchAdmin = (adm: BranchAdminRecord) => {
+    setEditingAdmin(adm);
+    setAdminBranchId(String(adm.branch_id));
+    setAdminFullName(adm.full_name);
+    setAdminEmail(adm.portal_email);
+    setAdminPhone(adm.phone_number || '');
+    setAdminStatus(adm.portal_status || 'ACTIVE');
+    setCreateModal('branch-admin');
   };
 
   const handleSubmitCountry = async (e: React.FormEvent) => {
@@ -450,22 +579,107 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       notify(err, 'error');
       return;
     }
+    if (
+      !canAdminMutateBranch({
+        actorRole: user?.role,
+        actorBranchId: user?.branch_id,
+        targetBranchId: Number(deptBranchId),
+      })
+    ) {
+      notify('Branch Administrators can only modify departments in their assigned branch.', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
-      await globalApi.createGlobalDepartment({
-        branch_id: Number(deptBranchId),
-        department_code: deptCode.trim().toUpperCase(),
-        department_name: deptName.trim(),
-        description: deptDesc.trim(),
-        is_specialized: deptSpecialized,
-        local_consultation_fee: deptFee ? Number(deptFee) : null,
-      });
-      notify(`Added department ${deptName.trim()}`, 'success');
+      if (editingDept) {
+        await globalApi.updateGlobalDepartment(editingDept.global_dept_id, {
+          branch_id: Number(deptBranchId),
+          department_code: deptCode.trim().toUpperCase(),
+          department_name: deptName.trim(),
+          description: deptDesc.trim(),
+          is_specialized: deptSpecialized,
+          local_consultation_fee: deptFee ? Number(deptFee) : null,
+        });
+        notify(`Updated department ${deptName.trim()}`, 'success');
+      } else {
+        await globalApi.createGlobalDepartment({
+          branch_id: Number(deptBranchId),
+          department_code: deptCode.trim().toUpperCase(),
+          department_name: deptName.trim(),
+          description: deptDesc.trim(),
+          is_specialized: deptSpecialized,
+          local_consultation_fee: deptFee ? Number(deptFee) : null,
+        });
+        notify(`Added department ${deptName.trim()}`, 'success');
+      }
       setCreateModal(null);
+      setEditingDept(null);
       setActiveTab('departments');
       await loadData();
     } catch (e2) {
-      notify(e2 instanceof Error ? e2.message : 'Unable to add branch department', 'error');
+      notify(e2 instanceof Error ? e2.message : 'Unable to save branch department', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitConsultationType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateGlobalConsultationTypePayload({
+      branch_id: ctypeBranchId,
+      consultation_type_name: ctypeName,
+      duration_mins: ctypeDuration,
+      local_consultation_fee: ctypeFee,
+    });
+    if (err) {
+      notify(err, 'error');
+      return;
+    }
+    if (!ctypeDeptId) {
+      notify('Select a branch department for this consultation type.', 'error');
+      return;
+    }
+    if (
+      !canAdminMutateBranch({
+        actorRole: user?.role,
+        actorBranchId: user?.branch_id,
+        targetBranchId: Number(ctypeBranchId),
+      })
+    ) {
+      notify('Branch Administrators can only manage consultation types in their assigned branch.', 'error');
+      return;
+    }
+    const targetBranch = branches.find((b) => String(b.branch_id) === ctypeBranchId);
+    setSubmitting(true);
+    try {
+      if (editingCtype) {
+        await globalApi.updateGlobalConsultationType(editingCtype.global_ctype_id, {
+          branch_id: Number(ctypeBranchId),
+          global_dept_id: Number(ctypeDeptId),
+          consultation_type_name: ctypeName.trim(),
+          description: ctypeDesc.trim() || undefined,
+          duration_mins: Number(ctypeDuration),
+          local_consultation_fee: ctypeFee !== '' ? Number(ctypeFee) : null,
+        });
+        notify(`Updated consultation type ${ctypeName.trim()}`, 'success');
+      } else {
+        await globalApi.createGlobalConsultationType({
+          branch_id: Number(ctypeBranchId),
+          global_dept_id: Number(ctypeDeptId),
+          consultation_type_name: ctypeName.trim(),
+          description: ctypeDesc.trim() || undefined,
+          duration_mins: Number(ctypeDuration),
+          local_consultation_fee: ctypeFee !== '' ? Number(ctypeFee) : null,
+          currency_code: targetBranch?.currency_code,
+        });
+        notify(`Added consultation type ${ctypeName.trim()}`, 'success');
+      }
+      setCreateModal(null);
+      setEditingCtype(null);
+      setActiveTab('consultation-types');
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to save consultation type', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -484,35 +698,148 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       notify(err, 'error');
       return;
     }
+    if (
+      !canAdminMutateBranch({
+        actorRole: user?.role,
+        actorBranchId: user?.branch_id,
+        targetBranchId: Number(docBranchId),
+      })
+    ) {
+      notify('Branch Administrators can only manage doctors in their assigned branch.', 'error');
+      return;
+    }
     const targetBranch = branches.find((b) => String(b.branch_id) === docBranchId);
     setSubmitting(true);
     try {
-      const created = await globalApi.createGlobalDoctor({
-        branch_id: Number(docBranchId),
-        global_dept_id: Number(docDeptId),
-        first_name: docFirstName.trim(),
-        last_name: docLastName.trim(),
-        specialization: docSpec.trim(),
-        local_consultation_fee: Number(docFee),
-        currency_code: targetBranch?.currency_code,
-        tele_consult_flag: docTele,
-        employment_type: docEmployment,
-        login_email: docLoginEmail.trim() || undefined,
-        initial_password: docInitPassword.trim() || undefined,
-      });
-      notify(
-        `Added Dr. ${docFirstName.trim()} ${docLastName.trim()}${
-          created.login_email ? ` · Portal login: ${created.login_email}` : ''
-        }`,
-        'success',
-      );
+      if (editingDoc) {
+        await globalApi.updateGlobalDoctor(editingDoc.global_doctor_id, {
+          branch_id: Number(docBranchId),
+          global_dept_id: Number(docDeptId),
+          first_name: docFirstName.trim(),
+          last_name: docLastName.trim(),
+          specialization: docSpec.trim(),
+          local_consultation_fee: Number(docFee),
+          currency_code: targetBranch?.currency_code,
+          tele_consult_flag: docTele,
+          employment_type: docEmployment,
+        });
+        notify(`Updated Dr. ${docFirstName.trim()} ${docLastName.trim()}`, 'success');
+      } else {
+        const created = await globalApi.createGlobalDoctor({
+          branch_id: Number(docBranchId),
+          global_dept_id: Number(docDeptId),
+          first_name: docFirstName.trim(),
+          last_name: docLastName.trim(),
+          specialization: docSpec.trim(),
+          local_consultation_fee: Number(docFee),
+          currency_code: targetBranch?.currency_code,
+          tele_consult_flag: docTele,
+          employment_type: docEmployment,
+          login_email: docLoginEmail.trim() || undefined,
+          initial_password: docInitPassword.trim() || undefined,
+        });
+        notify(
+          `Added Dr. ${docFirstName.trim()} ${docLastName.trim()}${
+            created.login_email ? ` · Portal login: ${created.login_email}` : ''
+          }`,
+          'success',
+        );
+      }
       setCreateModal(null);
+      setEditingDoc(null);
       setActiveTab('doctors');
       await loadData();
     } catch (e2) {
-      notify(e2 instanceof Error ? e2.message : 'Unable to add branch doctor', 'error');
+      notify(e2 instanceof Error ? e2.message : 'Unable to save branch doctor', 'error');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSubmitBranchAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin) {
+      notify('Only the Super Admin can assign or edit Branch Administrators.', 'error');
+      return;
+    }
+    const err = validateBranchAdminPayload({
+      branch_id: adminBranchId,
+      full_name: adminFullName,
+      portal_email: adminEmail,
+    });
+    if (err) {
+      notify(err, 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      if (editingAdmin) {
+        await globalApi.updateBranchAdmin(editingAdmin.branch_admin_id, {
+          branch_id: Number(adminBranchId),
+          full_name: adminFullName.trim(),
+          phone_number: adminPhone.trim() || null,
+          portal_status: adminStatus,
+        });
+        notify(`Updated Branch Admin ${adminFullName.trim()}`, 'success');
+      } else {
+        await globalApi.assignBranchAdmin({
+          branch_id: Number(adminBranchId),
+          full_name: adminFullName.trim(),
+          portal_email: adminEmail.trim().toLowerCase(),
+          phone_number: adminPhone.trim() || undefined,
+          password: adminPassword.trim() || 'Admin@123',
+        });
+        notify(`Assigned Branch Admin ${adminFullName.trim()}`, 'success');
+      }
+      setCreateModal(null);
+      setEditingAdmin(null);
+      setActiveTab('branch-admins');
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to save Branch Administrator', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmDeactivate = async () => {
+    if (!deactivateRequest) return;
+    setDeactivating(true);
+    try {
+      if (deactivateRequest.kind === 'department') {
+        await globalApi.deactivateGlobalDepartment(
+          deactivateRequest.item.global_dept_id,
+          deactivateRequest.item.branch_id,
+        );
+        notify(`Deactivated department ${deactivateRequest.item.department_name}`, 'success');
+      } else if (deactivateRequest.kind === 'consultation-type') {
+        await globalApi.deactivateGlobalConsultationType(
+          deactivateRequest.item.global_ctype_id,
+          deactivateRequest.item.branch_id,
+        );
+        notify(
+          `Deactivated consultation type ${deactivateRequest.item.consultation_type_name}`,
+          'success',
+        );
+      } else if (deactivateRequest.kind === 'doctor') {
+        await globalApi.deactivateGlobalDoctor(
+          deactivateRequest.item.global_doctor_id,
+          deactivateRequest.item.branch_id,
+        );
+        notify(
+          `Deactivated Dr. ${deactivateRequest.item.first_name} ${deactivateRequest.item.last_name}`,
+          'success',
+        );
+      } else if (deactivateRequest.kind === 'branch-admin') {
+        await globalApi.deactivateBranchAdmin(deactivateRequest.item.branch_admin_id);
+        notify(`Deactivated Branch Admin ${deactivateRequest.item.full_name}`, 'success');
+      }
+      setDeactivateRequest(null);
+      await loadData();
+    } catch (e2) {
+      notify(e2 instanceof Error ? e2.message : 'Unable to deactivate record', 'error');
+    } finally {
+      setDeactivating(false);
     }
   };
 
@@ -609,6 +936,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
   const filteredGlobalDepts = useMemo(
     () =>
       globalDepartments.filter((d) => {
+        if (d.is_active === 'N') return false;
         if (filterBranchId !== 'ALL' && String(d.branch_id) !== filterBranchId) return false;
         if (!q) return true;
         return (
@@ -619,9 +947,18 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       }),
     [globalDepartments, filterBranchId, q],
   );
+  const filteredGlobalCtypes = useMemo(
+    () =>
+      filterGlobalConsultationTypes(globalConsultationTypes, {
+        branchId: filterBranchId,
+        search: q,
+      }),
+    [globalConsultationTypes, filterBranchId, q],
+  );
   const filteredGlobalDocs = useMemo(
     () =>
       globalDoctors.filter((doc) => {
+        if (doc.is_active === 'N') return false;
         if (filterBranchId !== 'ALL' && String(doc.branch_id) !== filterBranchId) return false;
         if (!q) return true;
         return (
@@ -632,6 +969,20 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
         );
       }),
     [globalDoctors, filterBranchId, q],
+  );
+  const filteredBranchAdmins = useMemo(
+    () =>
+      branchAdmins.filter((adm) => {
+        if (filterBranchId !== 'ALL' && String(adm.branch_id) !== filterBranchId) return false;
+        if (!q) return true;
+        return (
+          adm.full_name.toLowerCase().includes(q) ||
+          adm.portal_email.toLowerCase().includes(q) ||
+          (adm.branch_name || '').toLowerCase().includes(q) ||
+          (adm.branch_code || '').toLowerCase().includes(q)
+        );
+      }),
+    [branchAdmins, filterBranchId, q],
   );
 
   if (!hasManagementAccess) {
@@ -664,8 +1015,12 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
           className="pointer-events-none absolute -bottom-5 -right-3 h-36 w-36 text-teal-700/[0.06]"
           aria-hidden="true"
         />
-        <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div>
+        <div
+          className={`relative flex flex-col gap-4 ${
+            isSuperAdmin ? '' : 'lg:flex-row lg:items-center lg:justify-between'
+          }`}
+        >
+          <div className="min-w-0">
             <h2 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
               {isSuperAdmin
                 ? 'Global Expansion & Branch Governance'
@@ -677,7 +1032,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                 : 'Manage clinical departments and specialist doctors exclusively within your assigned CarePulse hospital branch. Cross-branch and geography mutations require Super Admin.'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             {isSuperAdmin && (
               <>
                 <button
@@ -724,12 +1079,30 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
             </button>
             <button
               type="button"
+              onClick={() => openModalWithDefaults('consultation-type')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Consultation Type</span>
+            </button>
+            <button
+              type="button"
               onClick={() => openModalWithDefaults('doctor')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Add Doctor</span>
             </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => openModalWithDefaults('branch-admin')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                <span>Assign Branch Admin</span>
+              </button>
+            )}
           </div>
         </div>
       </section>
@@ -737,7 +1110,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       {/* Entity Count Cards */}
       <div
         className={`grid grid-cols-2 gap-3 ${
-          isSuperAdmin ? 'sm:grid-cols-3 lg:grid-cols-6' : 'sm:grid-cols-2'
+          isSuperAdmin ? 'sm:grid-cols-4 lg:grid-cols-8' : 'sm:grid-cols-3'
         }`}
       >
         {[
@@ -750,7 +1123,11 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               ]
             : []),
           { tab: 'departments' as const, label: 'Branch Depts', count: filteredGlobalDepts.length, icon: Building2 },
+          { tab: 'consultation-types' as const, label: 'Consultation Types', count: filteredGlobalCtypes.length, icon: Activity },
           { tab: 'doctors' as const, label: 'Branch Doctors', count: filteredGlobalDocs.length, icon: Stethoscope },
+          ...(isSuperAdmin
+            ? [{ tab: 'branch-admins' as const, label: 'Branch Admins', count: filteredBranchAdmins.length, icon: ShieldCheck }]
+            : []),
         ].map((item) => {
           const Icon = item.icon;
           const isCurrent = activeTab === item.tab;
@@ -779,8 +1156,8 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
 
       {/* Tabs + Search / Filter Toolbar */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
-        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-          <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
             {(
               (isSuperAdmin
                 ? [
@@ -789,10 +1166,13 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                     ['cities', 'Cities'],
                     ['branches', 'Branches'],
                     ['departments', 'Branch Depts'],
+                    ['consultation-types', 'Consultation Types'],
                     ['doctors', 'Branch Doctors'],
+                    ['branch-admins', 'Branch Admins'],
                   ]
                 : [
                     ['departments', 'Branch Depts'],
+                    ['consultation-types', 'Consultation Types'],
                     ['doctors', 'Branch Doctors'],
                   ]) as Array<[ManagementTab, string]>
             ).map(([key, label]) => (
@@ -845,7 +1225,10 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                 ))}
               </select>
             )}
-            {(activeTab === 'departments' || activeTab === 'doctors') && (
+            {(activeTab === 'departments' ||
+              activeTab === 'consultation-types' ||
+              activeTab === 'doctors' ||
+              activeTab === 'branch-admins') && (
               <select
                 aria-label="Filter by branch"
                 value={filterBranchId}
@@ -1158,30 +1541,170 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                   <th className="px-4 py-3">Code</th>
                   <th className="px-4 py-3">Hospital Branch</th>
                   <th className="px-4 py-3 text-right">Local Fee</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
-                {filteredGlobalDepts.map((d) => (
-                  <tr key={d.global_dept_id} className="hover:bg-teal-50/35">
-                    <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-900">{d.department_name}</p>
-                      {d.description && (
-                        <p className="text-xs text-slate-500 line-clamp-1">{d.description}</p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                      {d.department_code}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-700">
-                      {d.branch_name} ({d.city})
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800">
-                      {d.local_consultation_fee != null
-                        ? formatGlobalCurrency(d.local_consultation_fee, d.currency_code || 'INR')
-                        : '—'}
+                {filteredGlobalDepts.map((d) => {
+                  const canMutateRow = canAdminMutateBranch({
+                    actorRole: user?.role,
+                    actorBranchId: user?.branch_id,
+                    targetBranchId: d.branch_id,
+                  });
+                  return (
+                    <tr key={d.global_dept_id} className="hover:bg-teal-50/35">
+                      <td className="px-4 py-3">
+                        <p className="font-semibold text-slate-900">{d.department_name}</p>
+                        {d.description && (
+                          <p className="text-xs text-slate-500 line-clamp-1">{d.description}</p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                        {d.department_code}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {d.branch_name} ({d.city})
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800">
+                        {d.local_consultation_fee != null
+                          ? formatGlobalCurrency(d.local_consultation_fee, d.currency_code || 'INR')
+                          : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {canMutateRow ? (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditDepartment(d)}
+                              aria-label={`Edit ${d.department_name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3 w-3" aria-hidden="true" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeactivateRequest({ kind: 'department', item: d })}
+                              aria-label={`Deactivate ${d.department_name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              <span>Deactivate</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-500">
+                            <Lock className="h-3 w-3" aria-hidden="true" />
+                            <span>View Only</span>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'consultation-types' && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Branch Consultation Types ({filteredGlobalCtypes.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('consultation-type')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Consultation Type</span>
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Consultation Type</th>
+                  <th className="px-4 py-3">Department</th>
+                  <th className="px-4 py-3">Hospital Branch</th>
+                  <th className="px-4 py-3 text-right">Duration</th>
+                  <th className="px-4 py-3 text-right">Local Fee</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {filteredGlobalCtypes.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                      No active consultation types match the current filter.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredGlobalCtypes.map((ct) => {
+                    const canMutateRow = canAdminMutateBranch({
+                      actorRole: user?.role,
+                      actorBranchId: user?.branch_id,
+                      targetBranchId: ct.branch_id,
+                    });
+                    return (
+                      <tr key={ct.global_ctype_id} className="hover:bg-teal-50/35">
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900">{ct.consultation_type_name}</p>
+                          {ct.description && (
+                            <p className="text-xs text-slate-500 line-clamp-1">{ct.description}</p>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-700">
+                          {ct.department_name || `Dept #${ct.global_dept_id || '—'}`}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-700">
+                          {ct.branch_name || `Branch #${ct.branch_id}`}{' '}
+                          {ct.branch_code ? `(${ct.branch_code})` : ''}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs text-slate-700">
+                          {ct.duration_mins} min
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800">
+                          {formatGlobalCurrency(ct.local_consultation_fee, ct.currency_code || 'INR')}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {canMutateRow ? (
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditConsultationType(ct)}
+                                aria-label={`Edit ${ct.consultation_type_name}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <Pencil className="h-3 w-3" aria-hidden="true" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeactivateRequest({ kind: 'consultation-type', item: ct })
+                                }
+                                aria-label={`Deactivate ${ct.consultation_type_name}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                <span>Deactivate</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-500">
+                              <Lock className="h-3 w-3" aria-hidden="true" />
+                              <span>View Only</span>
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -1224,6 +1747,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                   <th className="px-4 py-3">Branch</th>
                   <th className="px-4 py-3">Telehealth</th>
                   <th className="px-4 py-3 text-right">Local Fee</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
@@ -1239,6 +1763,11 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                     .replace(/[^a-z0-9]+/g, '.')
                     .replace(/^\.+|\.+$/g, '');
                   const portalEmail = `${emailSlug || 'doctor'}@hospital.com`;
+                  const canMutateRow = canAdminMutateBranch({
+                    actorRole: user?.role,
+                    actorBranchId: user?.branch_id,
+                    targetBranchId: doc.branch_id,
+                  });
                   return (
                     <tr key={doc.global_doctor_id} className="hover:bg-teal-50/35">
                       <td className="px-4 py-3">
@@ -1263,9 +1792,130 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                       <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800">
                         {formatGlobalCurrency(doc.local_consultation_fee, doc.currency_code)}
                       </td>
+                      <td className="px-4 py-3 text-right">
+                        {canMutateRow ? (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditDoctor(doc)}
+                              aria-label={`Edit ${fullName}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3 w-3" aria-hidden="true" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeactivateRequest({ kind: 'doctor', item: doc })}
+                              aria-label={`Deactivate ${fullName}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              <span>Deactivate</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-500">
+                            <Lock className="h-3 w-3" aria-hidden="true" />
+                            <span>View Only</span>
+                          </span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {isSuperAdmin && activeTab === 'branch-admins' && (
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Branch Administrators Directory ({filteredBranchAdmins.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Each Branch Admin is strictly scoped to adding departments, consultation types, and doctors in their assigned branch only.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openModalWithDefaults('branch-admin')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Assign Branch Admin</span>
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Administrator</th>
+                  <th className="px-4 py-3">Assigned Branch</th>
+                  <th className="px-4 py-3">Phone</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredBranchAdmins.map((adm) => (
+                  <tr
+                    key={`${adm.branch_admin_id}-${adm.portal_email}`}
+                    className="hover:bg-teal-50/35"
+                  >
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2.5">
+                        <PersonAvatar name={adm.full_name} size="xs" />
+                        <div>
+                          <p className="font-semibold text-slate-900">{adm.full_name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{adm.portal_email}</p>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">
+                      <p className="font-medium text-slate-900">
+                        {adm.branch_name || `Branch #${adm.branch_id}`}
+                      </p>
+                      <p className="font-mono text-[11px] text-slate-500">
+                        {adm.branch_code || `BR-${adm.branch_id}`} · {adm.country_name || adm.city || 'Global'}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                      {adm.phone_number || '—'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusIndicator status={adm.portal_status || 'ACTIVE'} />
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditBranchAdmin(adm)}
+                          aria-label={`Edit ${adm.full_name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        {adm.portal_status !== 'INACTIVE' && (
+                          <button
+                            type="button"
+                            onClick={() => setDeactivateRequest({ kind: 'branch-admin', item: adm })}
+                            aria-label={`Deactivate ${adm.full_name}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            <span>Deactivate</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -1760,18 +2410,21 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
         </form>
       </Modal>
 
-      {/* Modal: Add Branch Department */}
+      {/* Modal: Add / Edit Branch Department */}
       <Modal
         open={createModal === 'department'}
-        onClose={() => setCreateModal(null)}
-        title="Add Branch-Distinct Department"
+        onClose={() => {
+          setCreateModal(null);
+          setEditingDept(null);
+        }}
+        title={editingDept ? 'Edit Branch Department' : 'Add Branch-Distinct Department'}
       >
         <form onSubmit={handleSubmitDept} className="space-y-3">
           <div>
             <label className="block text-xs font-semibold text-slate-700">Hospital Branch</label>
             <select
               value={deptBranchId}
-              disabled={isBranchAdmin}
+              disabled={isBranchAdmin || Boolean(editingDept)}
               onChange={(e) => setDeptBranchId(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-700"
             >
@@ -1842,7 +2495,10 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setCreateModal(null)}
+              onClick={() => {
+                setCreateModal(null);
+                setEditingDept(null);
+              }}
               className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
             >
               Cancel
@@ -1852,17 +2508,145 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               disabled={submitting}
               className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
             >
-              {submitting ? 'Saving...' : 'Add Department'}
+              {submitting ? 'Saving...' : editingDept ? 'Save Department' : 'Add Department'}
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* Modal: Add Branch Doctor */}
+      {/* Modal: Add / Edit Branch Consultation Type */}
+      <Modal
+        open={createModal === 'consultation-type'}
+        onClose={() => {
+          setCreateModal(null);
+          setEditingCtype(null);
+        }}
+        title={editingCtype ? 'Edit Consultation Type' : 'Add Branch Consultation Type'}
+      >
+        <form onSubmit={handleSubmitConsultationType} className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Hospital Branch</label>
+              <select
+                value={ctypeBranchId}
+                disabled={isBranchAdmin || Boolean(editingCtype)}
+                onChange={(e) => {
+                  const bid = e.target.value;
+                  setCtypeBranchId(bid);
+                  const bDepts = getBranchDepartments(globalDepartments, Number(bid));
+                  setCtypeDeptId(bDepts[0] ? String(bDepts[0].global_dept_id) : '');
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-700"
+              >
+                {manageableBranches.map((b) => (
+                  <option key={b.branch_id} value={String(b.branch_id)}>
+                    {b.branch_name} ({b.currency_code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Branch Department
+              </label>
+              <select
+                value={ctypeDeptId}
+                onChange={(e) => setCtypeDeptId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {getBranchDepartments(globalDepartments, Number(ctypeBranchId)).length === 0 ? (
+                  <option value="">Add a department to this branch first</option>
+                ) : (
+                  getBranchDepartments(globalDepartments, Number(ctypeBranchId)).map((d) => (
+                    <option key={d.global_dept_id} value={String(d.global_dept_id)}>
+                      {d.department_name} ({d.department_code})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Consultation Type Name
+            </label>
+            <input
+              required
+              value={ctypeName}
+              onChange={(e) => setCtypeName(e.target.value)}
+              placeholder="e.g., Executive Cardiac Screening"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Duration (mins)</label>
+              <input
+                type="number"
+                min="5"
+                max="240"
+                required
+                value={ctypeDuration}
+                onChange={(e) => setCtypeDuration(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Local Fee</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={ctypeFee}
+                onChange={(e) => setCtypeFee(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Description</label>
+            <textarea
+              rows={2}
+              value={ctypeDesc}
+              onChange={(e) => setCtypeDesc(e.target.value)}
+              placeholder="Visit scope, follow-up eligibility, or diagnostic inclusion"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCreateModal(null);
+                setEditingCtype(null);
+              }}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting
+                ? 'Saving...'
+                : editingCtype
+                  ? 'Save Consultation Type'
+                  : 'Add Consultation Type'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Add / Edit Branch Doctor */}
       <Modal
         open={createModal === 'doctor'}
-        onClose={() => setCreateModal(null)}
-        title="Add Branch Specialist Doctor"
+        onClose={() => {
+          setCreateModal(null);
+          setEditingDoc(null);
+        }}
+        title={editingDoc ? 'Edit Branch Specialist Doctor' : 'Add Branch Specialist Doctor'}
       >
         <form onSubmit={handleSubmitDoctor} className="space-y-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1870,7 +2654,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">Hospital Branch</label>
               <select
                 value={docBranchId}
-                disabled={isBranchAdmin}
+                disabled={isBranchAdmin || Boolean(editingDoc)}
                 onChange={(e) => {
                   const bid = e.target.value;
                   setDocBranchId(bid);
@@ -1982,37 +2766,42 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Portal Login Email (auto-generated if blank)
-              </label>
-              <input
-                type="email"
-                value={docLoginEmail}
-                onChange={(e) => setDocLoginEmail(e.target.value)}
-                placeholder="doctor.name@hospital.com"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              />
+          {!editingDoc && (
+            <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Portal Login Email (auto-generated if blank)
+                </label>
+                <input
+                  type="email"
+                  value={docLoginEmail}
+                  onChange={(e) => setDocLoginEmail(e.target.value)}
+                  placeholder="doctor.name@hospital.com"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Initial Portal Password
+                </label>
+                <input
+                  type="password"
+                  value={docInitPassword}
+                  onChange={(e) => setDocInitPassword(e.target.value)}
+                  placeholder="Doctor@123"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Initial Portal Password
-              </label>
-              <input
-                type="password"
-                value={docInitPassword}
-                onChange={(e) => setDocInitPassword(e.target.value)}
-                placeholder="Doctor@123"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setCreateModal(null)}
+              onClick={() => {
+                setCreateModal(null);
+                setEditingDoc(null);
+              }}
               className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
             >
               Cancel
@@ -2022,7 +2811,118 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               disabled={submitting}
               className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
             >
-              {submitting ? 'Onboarding...' : 'Add Branch Doctor'}
+              {submitting ? 'Saving...' : editingDoc ? 'Save Doctor' : 'Add Branch Doctor'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Assign / Edit Branch Administrator (SUPER_ADMIN only) */}
+      <Modal
+        open={createModal === 'branch-admin'}
+        onClose={() => {
+          setCreateModal(null);
+          setEditingAdmin(null);
+        }}
+        title={editingAdmin ? 'Edit / Reassign Branch Administrator' : 'Assign Branch Administrator'}
+      >
+        <form onSubmit={handleSubmitBranchAdmin} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Assigned Hospital Branch</label>
+            <select
+              value={adminBranchId}
+              onChange={(e) => setAdminBranchId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {branches.map((b) => (
+                <option key={b.branch_id} value={String(b.branch_id)}>
+                  {b.branch_name} ({b.branch_code} · {b.country_name})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Administrator Full Name</label>
+              <input
+                required
+                value={adminFullName}
+                onChange={(e) => setAdminFullName(e.target.value)}
+                placeholder="e.g., Meera Krishnan"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Portal Email ID</label>
+              <input
+                type="email"
+                required
+                disabled={Boolean(editingAdmin)}
+                value={adminEmail}
+                onChange={(e) => setAdminEmail(e.target.value)}
+                placeholder="admin.branch@hospital.com"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">Phone Number</label>
+              <input
+                value={adminPhone}
+                onChange={(e) => setAdminPhone(e.target.value)}
+                placeholder="+91-80-4100-2200"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            {editingAdmin ? (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Portal Status</label>
+                <select
+                  value={adminStatus}
+                  onChange={(e) =>
+                    setAdminStatus(e.target.value as 'ACTIVE' | 'INACTIVE' | 'SUSPENDED')
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="INACTIVE">INACTIVE</option>
+                  <option value="SUSPENDED">SUSPENDED</option>
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Initial Password</label>
+                <input
+                  type="password"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCreateModal(null);
+                setEditingAdmin(null);
+              }}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            >
+              {submitting
+                ? 'Saving...'
+                : editingAdmin
+                  ? 'Save Assignment'
+                  : 'Assign Branch Admin'}
             </button>
           </div>
         </form>
@@ -2168,6 +3068,27 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deactivateRequest)}
+        title="Confirm Deactivation"
+        description={
+          deactivateRequest
+            ? deactivateRequest.kind === 'department'
+              ? `Deactivate department "${deactivateRequest.item.department_name}" in ${deactivateRequest.item.branch_name}?`
+              : deactivateRequest.kind === 'consultation-type'
+                ? `Deactivate consultation type "${deactivateRequest.item.consultation_type_name}" in ${deactivateRequest.item.branch_name}?`
+                : deactivateRequest.kind === 'doctor'
+                  ? `Deactivate Dr. ${deactivateRequest.item.first_name} ${deactivateRequest.item.last_name} in ${deactivateRequest.item.branch_name}?`
+                  : `Deactivate Branch Administrator ${deactivateRequest.item.full_name} (${deactivateRequest.item.portal_email})?`
+            : ''
+        }
+        confirmLabel="Deactivate"
+        tone="danger"
+        busy={deactivating}
+        onConfirm={handleConfirmDeactivate}
+        onCancel={() => setDeactivateRequest(null)}
+      />
     </div>
   );
 }
