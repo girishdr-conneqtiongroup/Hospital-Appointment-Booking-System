@@ -65,7 +65,11 @@ import {
   canAdminMutateBranch,
   normalizeCanonicalPermissions,
 } from './src/utils/rbac.ts';
-import { resolveHeadquartersBranch } from './src/utils/globalBranch.ts';
+import {
+  mergeCoreAndGlobalAppointments,
+  releaseGlobalSlotCapacityInMemory,
+  resolveHeadquartersBranch,
+} from './src/utils/globalBranch.ts';
 import {
   doesLoginNameMatch,
   enrichAppointments,
@@ -147,6 +151,7 @@ import {
 import { registerFeedbackRoutes } from './server/feedbackRoutes.ts';
 import {
   deriveGlobalOrdsBaseUrl,
+  expireOverdueGlobalHolds,
   fetchGlobalBranchDoctors,
   fetchGlobalBranchPayments,
   fetchGlobalBranchSlotsAndAppointments,
@@ -713,8 +718,12 @@ let inFlightExpireHolds: Promise<number> | null = null;
 let lastExpireHoldsCheckMs = 0;
 let knownNextHoldExpiryMs: number | null = null;
 
-function trackNextHoldExpiry(appointments: Array<Pick<Appointment, 'status' | 'hold_expires_at'>>): void {
-  knownNextHoldExpiryMs = getNextHoldExpiryMs(appointments);
+function trackNextHoldExpiry(
+  appointments: Array<Pick<Appointment, 'status' | 'hold_expires_at'>>,
+  globalAppointments?: Array<Pick<Appointment, 'status' | 'hold_expires_at'>>,
+): void {
+  const globalList = globalAppointments ?? readGlobalSidecarStore().global_appointments;
+  knownNextHoldExpiryMs = getNextHoldExpiryMs([...appointments, ...globalList]);
 }
 
 async function runOrdsExpireHolds(options?: {
@@ -724,6 +733,7 @@ async function runOrdsExpireHolds(options?: {
   if (inFlightExpireHolds) return inFlightExpireHolds;
   inFlightExpireHolds = (async () => {
     try {
+      const globalExpired = expireOverdueGlobalHolds(options?.triggerActor);
       let overdueToAudit = (options?.overdueAppointments || []).filter((a) =>
         isAppointmentHoldExpired(a),
       );
@@ -761,10 +771,10 @@ async function runOrdsExpireHolds(options?: {
         }
       }
 
-      return expiredCount;
+      return expiredCount + globalExpired;
     } catch {
       lastExpireHoldsCheckMs = Date.now();
-      return 0;
+      return expireOverdueGlobalHolds(options?.triggerActor);
     } finally {
       inFlightExpireHolds = null;
     }
@@ -777,27 +787,28 @@ async function ensureOverdueHoldsExpired(options?: {
   appointmentsHint?: Appointment[];
   triggerActor?: Pick<AuthUser, 'user_id' | 'full_name' | 'email' | 'role'> | null;
 }): Promise<boolean> {
+  const globalExpiredCount = expireOverdueGlobalHolds(options?.triggerActor);
   if (options?.appointmentsHint) {
     trackNextHoldExpiry(options.appointmentsHint);
     const overdue = options.appointmentsHint.filter((a) => isAppointmentHoldExpired(a));
     if (!options.force && overdue.length === 0) {
-      return false;
+      return globalExpiredCount > 0;
     }
     const expired = await runOrdsExpireHolds({
       overdueAppointments: overdue,
       triggerActor: options.triggerActor,
     });
-    return expired > 0;
+    return expired > 0 || globalExpiredCount > 0;
   }
 
   const now = Date.now();
   const dueByKnownHold = knownNextHoldExpiryMs !== null && now >= knownNextHoldExpiryMs;
   const dueByInterval = now - lastExpireHoldsCheckMs >= 30_000;
   if (!options?.force && !dueByKnownHold && !dueByInterval) {
-    return false;
+    return globalExpiredCount > 0;
   }
   const expired = await runOrdsExpireHolds({ triggerActor: options?.triggerActor });
-  return expired > 0;
+  return expired > 0 || globalExpiredCount > 0;
 }
 
 function requireAuth(req: Request, res: Response, next: NextFunction): void {
@@ -1510,7 +1521,12 @@ function filterConfirmedSlots(
     })
     .map((s) => {
       const doctorId = resolveSlotDoctorId(s, tmplDoctorMap);
-      return doctorId ? { ...s, doctor_id: doctorId } : s;
+      const isBooked = s.booked_patients > 0 || s.status === 'SOLD_OUT';
+      const base = doctorId ? { ...s, doctor_id: doctorId } : { ...s };
+      if (!isBooked && base.status === 'AVAILABLE') {
+        base.confirmed_by_doctor = 'Y';
+      }
+      return base;
     });
 }
 
@@ -1634,6 +1650,47 @@ async function syncShiftToOracleTemplates(
   }
 }
 
+function mapGlobalPaymentToCorePayment(gp: GlobalPayment): Payment {
+  return {
+    payment_id: gp.payment_id,
+    appointment_id: gp.appointment_id,
+    appointment_ref: gp.appointment_ref,
+    payment_ref: gp.payment_ref,
+    amount: Number(gp.local_amount ?? gp.base_inr_amount ?? 0),
+    payment_method: gp.payment_method,
+    status: (gp.status as Payment['status']) || 'SUCCESS',
+    created_on: gp.created_on,
+    branch_id: gp.branch_id,
+    branch_name: gp.branch_name,
+    currency_code: gp.local_currency || 'INR',
+  };
+}
+
+function mergeCoreAndGlobalPayments(corePayments: Payment[], globalPayments: GlobalPayment[]): Payment[] {
+  const seenIds = new Set<number>();
+  const seenRefs = new Set<string>();
+  const combined: Payment[] = [];
+  for (const p of corePayments) {
+    seenIds.add(Number(p.payment_id));
+    if (p.payment_ref) seenRefs.add(p.payment_ref);
+    combined.push(p);
+  }
+  for (const gp of globalPayments) {
+    const id = Number(gp.payment_id);
+    if (seenIds.has(id)) continue;
+    if (gp.payment_ref && seenRefs.has(gp.payment_ref)) continue;
+    seenIds.add(id);
+    if (gp.payment_ref) seenRefs.add(gp.payment_ref);
+    combined.push(mapGlobalPaymentToCorePayment(gp));
+  }
+  return combined.sort((a, b) => {
+    const ta = a.created_on ? new Date(a.created_on).getTime() : 0;
+    const tb = b.created_on ? new Date(b.created_on).getTime() : 0;
+    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return tb - ta;
+    return Number(b.payment_id) - Number(a.payment_id);
+  });
+}
+
 async function getBookedPatientIdsForDoctor(doctorId: number): Promise<Set<number>> {
   const [appointments, slots, templates] = await Promise.all([
     fetchOrdsItems<Appointment>('appointments'),
@@ -1646,9 +1703,15 @@ async function getBookedPatientIdsForDoctor(doctorId: number): Promise<Set<numbe
       .filter((s) => resolveSlotDoctorId(s, tmplDoctorMap) === doctorId)
       .map((s) => s.slot_id),
   );
-  return new Set(
+  const ids = new Set(
     appointments.filter((a) => docSlotIds.has(a.slot_id)).map((a) => a.patient_id),
   );
+  for (const ga of readGlobalSidecarStore().global_appointments) {
+    if (Number(ga.doctor_id) === Number(doctorId)) {
+      ids.add(ga.patient_id);
+    }
+  }
+  return ids;
 }
 
 function isMissingOracleEndpointError(err: unknown): boolean {
@@ -3081,6 +3144,8 @@ async function startServer() {
         tokenQueue,
         utilisation,
         globalCatalog,
+        initialGlobalData,
+        globalPaymentsRaw,
       ] = await Promise.all([
         fetchOrdsItems<Department>('departments/'),
         fetchOrdsItems<Doctor>('doctors'),
@@ -3094,6 +3159,11 @@ async function startServer() {
           ? Promise.resolve([] as UtilisationReportRow[])
           : fetchOrdsItems<UtilisationReportRow>('reports/utilisation'),
         fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
+        fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL).catch(() => ({
+          slots: [],
+          appointments: [],
+        })),
+        fetchGlobalBranchPayments(ORDS_BASE_URL).catch(() => [] as GlobalPayment[]),
       ]);
 
       let rawAppointments = initialRawAppointments;
@@ -3103,8 +3173,12 @@ async function startServer() {
           fetchOrdsItems<Appointment>('appointments'),
           fetchOrdsItems<Slot>('slots'),
         ]);
-        trackNextHoldExpiry(rawAppointments);
       }
+      const globalAllData =
+        readGlobalSidecarStore().global_appointments.length !== initialGlobalData.appointments.length
+          ? await fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL).catch(() => initialGlobalData)
+          : initialGlobalData;
+      trackNextHoldExpiry(rawAppointments, globalAllData.appointments);
 
       const activeDeptIds = new Set(departments.map((d) => d.department_id));
       const missingDeptIds = Array.from(
@@ -3122,15 +3196,26 @@ async function startServer() {
       const departmentsForJoin = [...departments, ...extraDepts];
 
       const shiftStore = await loadShiftStoreHydrated();
-      const paymentsWithRefunds = attachRefundsToPayments(payments);
+      const paymentsWithRefunds = attachRefundsToPayments(
+        mergeCoreAndGlobalPayments(payments, globalPaymentsRaw),
+      );
       const confirmedRawSlots = filterConfirmedSlots(rawSlots, templates, shiftStore);
       const rawSlotsWithDoctors = attachDoctorIdsToSlots(rawSlots, templates, shiftStore);
       const fullSlotsForApptJoin = enrichSlots(rawSlotsWithDoctors, templates, doctors, departmentsForJoin);
       const enrichedSlots = enrichSlots(confirmedRawSlots, templates, doctors, departmentsForJoin);
-      const enrichedAppointments = enrichAppointments(
-        attachConsultationMode(rawAppointments, paymentsWithRefunds),
+      const coreEnrichedAppts = enrichAppointments(
+        rawAppointments,
         fullSlotsForApptJoin,
         doctors,
+      );
+      const enrichedAppointments = attachConsultationMode(
+        mergeCoreAndGlobalAppointments(
+          coreEnrichedAppts,
+          globalAllData.appointments,
+          globalCatalog?.globalDoctors || [],
+          globalCatalog?.branches || [],
+        ),
+        paymentsWithRefunds,
       );
       const todayIso = getServerTodayIso();
 
@@ -3158,7 +3243,15 @@ async function startServer() {
         const apptIds = new Set(scopedAppointments.map((a) => a.appointment_id));
         scopedPayments = scopedPayments.filter((p) => apptIds.has(p.appointment_id));
         scopedTokens = tokenQueue.filter((t) => apptIds.has(t.appointment_id));
-        scopedSlots = enrichedSlots.filter((s) => s.status === 'AVAILABLE').slice(0, 12);
+        scopedSlots = enrichedSlots
+          .filter(
+            (s) =>
+              s.status === 'AVAILABLE' &&
+              s.booked_patients < s.max_patients_per_slot &&
+              s.confirmed_by_doctor === 'Y' &&
+              !isSlotEndExpired(s.slot_date, s.start_time, s.end_time),
+          )
+          .slice(0, 12);
 
         if (user.patient_id) {
           const allPatients = attachRegionsToPatients(await fetchOrdsItems<Patient>('patients'));
@@ -3202,6 +3295,7 @@ async function startServer() {
               max_patients_per_slot: s.max_patients_per_slot,
               booked_patients: s.booked_patients,
               status: s.status,
+              confirmed_by_doctor: s.status === 'AVAILABLE' ? ('Y' as const) : s.confirmed_by_doctor,
               doctor_name: s.doctor_name,
               department_id: s.department_id,
               department_name: s.department_name,
@@ -4889,6 +4983,7 @@ async function startServer() {
       const targetAppt = enrichedAppts.find((a) => a.appointment_id === apptId);
       if (!targetAppt) {
         // Fallback: Check global branch appointments (GBR_GLOBAL_APPOINTMENTS + global_sidecar_store)
+        await ensureOverdueHoldsExpired({ triggerActor: user });
         const [globalCatalog, globalData] = await Promise.all([
           fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
           fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL).catch(() => ({ slots: [], appointments: [] })),
@@ -4905,6 +5000,15 @@ async function startServer() {
           });
           return;
         }
+        if (isAppointmentHoldExpired(targetGlobalAppt)) {
+          await ensureOverdueHoldsExpired({ force: true, triggerActor: user });
+          res.status(409).json({
+            status: 'error',
+            code: 'HOLD_EXPIRED',
+            message: 'This 10-minute booking hold has expired and the slot has been released. Please book a new slot.',
+          });
+          return;
+        }
         if (targetGlobalAppt.status === 'CANCELLED') {
           res.status(400).json({
             status: 'error',
@@ -4914,12 +5018,23 @@ async function startServer() {
         }
         const br = globalCatalog?.branches.find((b) => b.branch_id === targetGlobalAppt.branch_id);
         const gd = globalCatalog?.globalDoctors.find((d) => d.global_doctor_id === targetGlobalAppt.doctor_id);
-        const currCode = targetGlobalAppt.currency_code || br?.currency_code || 'USD';
+        const currCode = targetGlobalAppt.currency_code || br?.currency_code || 'INR';
         const localAmount = Math.max(0, Number(req.body?.amount ?? gd?.local_consultation_fee ?? 0));
         const fxRate = br?.fx_rate_to_inr ?? 1;
         const inrEquiv = Math.round(localAmount * fxRate * 100) / 100;
         const globalStore = readGlobalSidecarStore();
+        const existingPaid = globalStore.global_payments.find(
+          (p) => Number(p.appointment_id) === apptId && p.status === 'SUCCESS',
+        );
+        if (targetGlobalAppt.status === 'CONFIRMED' && existingPaid) {
+          res.status(409).json({
+            status: 'error',
+            message: 'This appointment has already been paid and confirmed.',
+          });
+          return;
+        }
         const paymentRef = `GPAY-${Date.now()}`;
+        const paidAtIso = new Date().toISOString();
 
         const gApptIdx = globalStore.global_appointments.findIndex((a) => a.appointment_id === apptId);
         if (gApptIdx >= 0) {
@@ -4928,8 +5043,14 @@ async function startServer() {
             status: 'CONFIRMED',
             hold_expires_at: null,
           };
+        } else {
+          globalStore.global_appointments.push({
+            ...targetGlobalAppt,
+            status: 'CONFIRMED',
+            hold_expires_at: null,
+          });
         }
-        const nextPayId = globalStore.global_payments.reduce((m, p) => Math.max(m, p.payment_id || 95000), 95000) + 1;
+        const nextPayId = globalStore.global_payments.reduce((m, p) => Math.max(m, p.payment_id || 98000), 98000) + 1;
         globalStore.global_payments.push({
           payment_id: nextPayId,
           branch_id: targetGlobalAppt.branch_id,
@@ -4945,9 +5066,26 @@ async function startServer() {
           payment_method: paymentMethod,
           payment_ref: paymentRef,
           status: 'SUCCESS',
-          created_on: new Date().toISOString(),
+          created_on: paidAtIso,
         });
         writeGlobalSidecarStore(globalStore);
+
+        saveAppointmentMetadata({
+          consultation_mode:
+            normalizeConsultationModeInput(targetGlobalAppt.consultation_mode) || 'FACE_TO_FACE',
+          rescheduled_from_id: null,
+          appointment_ref: targetGlobalAppt.appointment_ref,
+          appointment_id: apptId,
+          patient_id: targetGlobalAppt.patient_id,
+          slot_id: targetGlobalAppt.slot_id,
+          payment_status: 'SUCCESS',
+          paid_amount: localAmount,
+          payment_ref: paymentRef,
+          payment_method: paymentMethod,
+          paid_at: paidAtIso,
+          updated_at: paidAtIso,
+        });
+        trackNextHoldExpiry(rawAppts, globalStore.global_appointments);
 
         const globalOrdsBase = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
         void fetch(`${globalOrdsBase}/payments`, {
@@ -7697,6 +7835,219 @@ async function startServer() {
       const isConfirmAction = subPath.endsWith('/confirm');
       const isCancelAction = subPath.endsWith('/cancel');
       const apptId = Number(subPath.split('/')[1]);
+
+      const globalStore = readGlobalSidecarStore();
+      const globalApptIdx = globalStore.global_appointments.findIndex(
+        (a) => Number(a.appointment_id) === apptId,
+      );
+      if (globalApptIdx >= 0) {
+        const globalAppt = globalStore.global_appointments[globalApptIdx];
+        if (user.role === 'PATIENT' && Number(globalAppt.patient_id) !== Number(user.patient_id)) {
+          res.status(403).json({
+            status: 'error',
+            message: 'Patients can only manage their own appointments',
+          });
+          return;
+        }
+        if (isConfirmAction) {
+          if (isAppointmentHoldExpired(globalAppt)) {
+            await ensureOverdueHoldsExpired({ force: true, triggerActor: user });
+            res.status(409).json({
+              status: 'error',
+              code: 'HOLD_EXPIRED',
+              message:
+                'This 10-minute booking hold has expired and the slot has been released. Please book a new slot.',
+            });
+            return;
+          }
+          if (['CANCELLED', 'COMPLETED', 'NO_SHOW'].includes(globalAppt.status)) {
+            res.status(400).json({
+              status: 'error',
+              message: `Cannot confirm an appointment with status ${globalAppt.status}.`,
+            });
+            return;
+          }
+          globalStore.global_appointments[globalApptIdx] = {
+            ...globalAppt,
+            status: 'CONFIRMED',
+            hold_expires_at: null,
+          };
+          writeGlobalSidecarStore(globalStore);
+          trackNextHoldExpiry([], globalStore.global_appointments);
+          recordRbacAuditLog({
+            actor_user_id: user.user_id,
+            actor_name: user.full_name,
+            actor_email: user.email,
+            actor_role: user.role,
+            target_label: globalAppt.appointment_ref,
+            action: 'APPOINTMENT_CONFIRMED',
+            category: 'APPOINTMENTS',
+            previous_value: globalAppt.status,
+            new_value: 'CONFIRMED',
+            details: `${user.full_name} (${user.role}) confirmed global appointment ${globalAppt.appointment_ref} for ${globalAppt.patient_name} with ${globalAppt.doctor_name} (${getIsoDatePart(globalAppt.slot_date)} ${globalAppt.start_time}).`,
+            severity: 'info',
+          });
+          res.json({
+            status: 'success',
+            appointment_id: apptId,
+            appointment_ref: globalAppt.appointment_ref,
+            appointment_status: 'CONFIRMED',
+            message: `Appointment ${globalAppt.appointment_ref} confirmed.`,
+          });
+          return;
+        }
+
+        if (isCancelAction) {
+          if (['CANCELLED', 'COMPLETED', 'NO_SHOW'].includes(globalAppt.status)) {
+            res.status(400).json({
+              status: 'error',
+              message: `Appointment ${globalAppt.appointment_ref} is already ${globalAppt.status}.`,
+            });
+            return;
+          }
+
+          const meta = readAppointmentMetadata();
+          const metaEntry =
+            meta[`id:${apptId}`] ||
+            (globalAppt.appointment_ref ? meta[`ref:${globalAppt.appointment_ref}`] : undefined);
+          const matchingGlobalPay = globalStore.global_payments.find(
+            (p) => Number(p.appointment_id) === apptId && p.status === 'SUCCESS',
+          );
+          const paidAmount = Number(
+            metaEntry?.paid_amount ?? matchingGlobalPay?.local_amount ?? 0,
+          );
+          let refundPayload: Record<string, unknown> | null = null;
+          let refundEval: ReturnType<typeof evaluateCancellationRefund> | null = null;
+
+          if (paidAmount > 0) {
+            const rules = await fetchOrdsItems<CancellationRule>('cancellation-rules').catch(
+              () => [] as CancellationRule[],
+            );
+            refundEval = evaluateCancellationRefund({
+              rules,
+              slotDate: globalAppt.slot_date,
+              startTime: globalAppt.start_time,
+              paidAmount,
+            });
+            saveAppointmentMetadata({
+              consultation_mode:
+                normalizeConsultationModeInput(globalAppt.consultation_mode) || 'FACE_TO_FACE',
+              rescheduled_from_id: null,
+              appointment_ref: globalAppt.appointment_ref,
+              appointment_id: apptId,
+              patient_id: globalAppt.patient_id,
+              slot_id: globalAppt.slot_id,
+              paid_amount: paidAmount,
+              payment_ref: metaEntry?.payment_ref ?? matchingGlobalPay?.payment_ref ?? null,
+              payment_method: metaEntry?.payment_method ?? matchingGlobalPay?.payment_method ?? null,
+              paid_at: metaEntry?.paid_at ?? matchingGlobalPay?.created_on ?? null,
+              payment_status: refundEval.refund_status,
+              cancelled_at: refundEval.cancelled_at,
+              refund_status: refundEval.refund_status,
+              refund_due_at: refundEval.refund_due_at,
+              refund_completed_at: null,
+              refund_amount: refundEval.refund_amount,
+              refund_percentage: refundEval.refund_percentage,
+              refund_rule_name: refundEval.rule_name,
+              cancellation_fee: refundEval.cancellation_fee,
+              updated_at: refundEval.cancelled_at,
+            });
+            recordRbacAuditLog({
+              actor_user_id: user.user_id,
+              actor_name: user.full_name,
+              actor_email: user.email,
+              actor_role: user.role,
+              target_label: globalAppt.appointment_ref,
+              action: 'APPOINTMENT_CANCELLED_REFUND',
+              category: 'BILLING',
+              previous_value: globalAppt.status,
+              new_value: refundEval.refund_status || 'CANCELLED',
+              details:
+                refundEval.refund_status === 'REFUND_PENDING'
+                  ? `Cancelled by ${user.full_name} (${user.role}): ${globalAppt.appointment_ref}; ${globalAppt.currency_code || 'INR'} ${refundEval.refund_amount.toFixed(2)} (${refundEval.refund_percentage}% via ${refundEval.rule_name}) scheduled to refund within 2 hours.`
+                  : `Cancelled by ${user.full_name} (${user.role}): ${globalAppt.appointment_ref}; 0% refund per ${refundEval.rule_name}.`,
+              severity: 'info',
+            });
+            refundPayload = {
+              applicable: refundEval.applicable,
+              refund_status: refundEval.refund_status,
+              refund_amount: refundEval.refund_amount,
+              refund_percentage: refundEval.refund_percentage,
+              refund_rule_name: refundEval.rule_name,
+              refund_due_at: refundEval.refund_due_at,
+            };
+          }
+
+          globalStore.global_appointments[globalApptIdx] = {
+            ...globalAppt,
+            status: 'CANCELLED',
+            hold_expires_at: null,
+          };
+          globalStore.global_slots = releaseGlobalSlotCapacityInMemory(
+            globalStore.global_slots,
+            globalAppt.slot_id,
+            {
+              slot_id: globalAppt.slot_id,
+              doctor_id: globalAppt.doctor_id,
+              doctor_name: globalAppt.doctor_name,
+              department_id: globalAppt.department_id,
+              department_name: globalAppt.department_name,
+              slot_date: globalAppt.slot_date,
+              start_time: globalAppt.start_time,
+              end_time: globalAppt.end_time,
+              branch_id: globalAppt.branch_id,
+              branch_code: globalAppt.branch_code,
+              branch_name: globalAppt.branch_name,
+              branch_timezone: globalAppt.branch_timezone,
+              currency_code: globalAppt.currency_code,
+              country_code: globalAppt.country_code,
+              country_name: globalAppt.country_name,
+              branch_resolution: globalAppt.branch_resolution,
+              confirmed_by_doctor: 'Y',
+            },
+          );
+          writeGlobalSidecarStore(globalStore);
+          trackNextHoldExpiry([], globalStore.global_appointments);
+
+          recordRbacAuditLog({
+            actor_user_id: user.user_id,
+            actor_name: user.full_name,
+            actor_email: user.email,
+            actor_role: user.role,
+            target_label: globalAppt.appointment_ref,
+            action: 'APPOINTMENT_CANCELLED',
+            category: 'APPOINTMENTS',
+            previous_value: globalAppt.status,
+            new_value: refundEval ? `CANCELLED (${refundEval.refund_status})` : 'CANCELLED',
+            details: describeCancellationAuditDetails({
+              actorName: user.full_name,
+              actorRole: user.role,
+              appointmentRef: globalAppt.appointment_ref,
+              patientName: globalAppt.patient_name,
+              doctorName: globalAppt.doctor_name,
+              slotDate: getIsoDatePart(globalAppt.slot_date) || null,
+              startTime: globalAppt.start_time,
+              previousStatus: globalAppt.status,
+              paidAmount,
+              refundStatus: refundEval?.refund_status ?? null,
+              refundAmount: refundEval?.refund_amount ?? 0,
+              refundPercentage: refundEval?.refund_percentage ?? 0,
+              ruleName: refundEval?.rule_name ?? null,
+            }),
+            severity: 'warning',
+          });
+
+          res.json({
+            status: 'success',
+            appointment_id: apptId,
+            appointment_ref: globalAppt.appointment_ref,
+            message: `Appointment ${globalAppt.appointment_ref} cancelled and slot released.`,
+            ...(refundPayload ? { refund: refundPayload } : {}),
+          });
+          return;
+        }
+      }
+
       if (user.role === 'PATIENT' || isConfirmAction || isCancelAction) {
         const [appts, rawSlots, templates, doctors, payments, rules] = await Promise.all([
           fetchOrdsItems<Appointment>('appointments'),
@@ -7765,7 +8116,9 @@ async function startServer() {
     }
 
     let pendingExpireHoldsBefore: Appointment[] = [];
+    let pendingGlobalExpiredCount = 0;
     if (subPath === 'appointments/expire-holds' && method === 'POST') {
+      pendingGlobalExpiredCount = expireOverdueGlobalHolds(user);
       const currentAppts = await fetchOrdsItems<Appointment>('appointments').catch(
         () => [] as Appointment[],
       );
@@ -7783,6 +8136,79 @@ async function startServer() {
         res.status(400).json({
           status: 'error',
           message: 'Outcome must be COMPLETED or NO_SHOW.',
+        });
+        return;
+      }
+
+      const globalStore = readGlobalSidecarStore();
+      const globalApptIdx = globalStore.global_appointments.findIndex(
+        (a) => Number(a.appointment_id) === apptId,
+      );
+      if (globalApptIdx >= 0) {
+        const gAppt = globalStore.global_appointments[globalApptIdx];
+        if (user.role === 'DOCTOR' && Number(gAppt.doctor_id) !== Number(user.doctor_id)) {
+          res.status(403).json({
+            status: 'error',
+            message: 'Doctors can only record outcomes for their own appointments.',
+          });
+          return;
+        }
+        if (gAppt.status !== 'CONFIRMED') {
+          res.status(400).json({
+            status: 'error',
+            message: `Only confirmed appointments can be marked Completed or No-Show (current status: ${gAppt.status}).`,
+          });
+          return;
+        }
+        if (
+          !isSlotEndExpired(
+            gAppt.slot_date,
+            gAppt.start_time,
+            gAppt.end_time,
+            new Date(),
+            gAppt.branch_timezone || HOSPITAL_TIMEZONE,
+          )
+        ) {
+          res.status(400).json({
+            status: 'error',
+            message: `Appointment outcome can only be entered after the slot end time (${gAppt.end_time || 'scheduled'}) has passed.`,
+          });
+          return;
+        }
+        globalStore.global_appointments[globalApptIdx] = {
+          ...gAppt,
+          status: requestedOutcome,
+        };
+        writeGlobalSidecarStore(globalStore);
+        recordAppointmentOutcomeOverlay(
+          {
+            appointment_id: gAppt.appointment_id,
+            appointment_ref: gAppt.appointment_ref,
+            patient_id: gAppt.patient_id,
+            slot_id: gAppt.slot_id,
+            consultation_mode: gAppt.consultation_mode,
+          },
+          requestedOutcome,
+          user.full_name,
+        );
+        recordRbacAuditLog({
+          actor_user_id: user.user_id,
+          actor_name: user.full_name,
+          actor_email: user.email,
+          actor_role: user.role,
+          target_label: gAppt.appointment_ref,
+          action: 'APPOINTMENT_OUTCOME_RECORDED',
+          category: 'APPOINTMENTS',
+          previous_value: 'CONFIRMED',
+          new_value: requestedOutcome,
+          details: `${user.full_name} (${user.role}) marked global appointment ${gAppt.appointment_ref} as ${requestedOutcome}.`,
+          severity: 'info',
+        });
+        res.json({
+          status: 'success',
+          appointment_id: apptId,
+          outcome: requestedOutcome,
+          message: `Appointment outcome updated to ${requestedOutcome}`,
         });
         return;
       }
@@ -8088,8 +8514,9 @@ async function startServer() {
       }
 
       if (mutationSucceeded && subPath === 'appointments/expire-holds' && method === 'POST') {
-        const expiredCount = Number(parsedMutationBody?.expired_count || 0);
-        if (expiredCount > 0 || pendingExpireHoldsBefore.length > 0) {
+        const coreExpiredCount = Number(parsedMutationBody?.expired_count || 0);
+        const totalExpiredCount = coreExpiredCount + pendingGlobalExpiredCount;
+        if (coreExpiredCount > 0 || pendingExpireHoldsBefore.length > 0) {
           if (pendingExpireHoldsBefore.length > 0) {
             for (const expAppt of pendingExpireHoldsBefore) {
               recordRbacAuditLog({
@@ -8116,11 +8543,18 @@ async function startServer() {
               action: 'APPOINTMENT_HOLD_EXPIRED',
               category: 'APPOINTMENTS',
               previous_value: 'HELD',
-              new_value: `${expiredCount} expired`,
-              details: `${user.full_name} (${user.role}) ran hold expiry cleanup: ${expiredCount} overdue hold(s) expired and released.`,
+              new_value: `${totalExpiredCount} expired`,
+              details: `${user.full_name} (${user.role}) ran hold expiry cleanup: ${totalExpiredCount} overdue hold(s) expired and released.`,
               severity: 'info',
             });
           }
+        }
+        if (pendingGlobalExpiredCount > 0) {
+          res.status(upstream.status).json({
+            ...(parsedMutationBody || { status: 'success' }),
+            expired_count: totalExpiredCount,
+          });
+          return;
         }
       }
 
@@ -8712,10 +9146,27 @@ async function startServer() {
               let rawAppts = parsed.items as Appointment[];
               if (await ensureOverdueHoldsExpired({ appointmentsHint: rawAppts })) {
                 rawAppts = await fetchOrdsItems<Appointment>('appointments');
-                trackNextHoldExpiry(rawAppts);
               }
-              const rawPayments = await fetchOrdsItems<Payment>('payments').catch(() => [] as Payment[]);
-              let appts = attachConsultationMode(rawAppts, attachRefundsToPayments(rawPayments));
+              const [rawPayments, globalData, globalCatalog, globalPaymentsRaw] = await Promise.all([
+                fetchOrdsItems<Payment>('payments').catch(() => [] as Payment[]),
+                fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL).catch(() => ({
+                  slots: [],
+                  appointments: [],
+                })),
+                fetchGlobalNetworkCatalog(ORDS_BASE_URL).catch(() => null),
+                fetchGlobalBranchPayments(ORDS_BASE_URL).catch(() => [] as GlobalPayment[]),
+              ]);
+              trackNextHoldExpiry(rawAppts, globalData.appointments);
+              const combinedPayments = attachRefundsToPayments(
+                mergeCoreAndGlobalPayments(rawPayments, globalPaymentsRaw),
+              );
+              const mergedAppts = mergeCoreAndGlobalAppointments(
+                rawAppts,
+                globalData.appointments,
+                globalCatalog?.globalDoctors || [],
+                globalCatalog?.branches || [],
+              );
+              let appts = attachConsultationMode(mergedAppts, combinedPayments);
               if (user.role === 'PATIENT') {
                 appts = appts.filter((a) => a.patient_id === user.patient_id);
               } else if (user.role === 'DOCTOR') {
@@ -8729,17 +9180,34 @@ async function startServer() {
                     .filter((s) => resolveSlotDoctorId(s, tmplDoctorMap) === user.doctor_id)
                     .map((s) => s.slot_id),
                 );
-                appts = appts.filter((a) => docSlotIds.has(a.slot_id));
+                appts = appts.filter(
+                  (a) =>
+                    docSlotIds.has(a.slot_id) ||
+                    (user.doctor_id != null && Number(a.doctor_id) === Number(user.doctor_id)),
+                );
               }
               parsed.items = appts;
             } else if (subPath === 'payments') {
-              let paymentRows = attachRefundsToPayments(parsed.items as Payment[]);
+              const globalPaymentsRaw = await fetchGlobalBranchPayments(ORDS_BASE_URL).catch(
+                () => [] as GlobalPayment[],
+              );
+              let paymentRows = attachRefundsToPayments(
+                mergeCoreAndGlobalPayments(parsed.items as Payment[], globalPaymentsRaw),
+              );
               if (user.role === 'PATIENT') {
-                const appts = await fetchOrdsItems<Appointment>('appointments');
+                const [appts, globalData] = await Promise.all([
+                  fetchOrdsItems<Appointment>('appointments').catch(() => [] as Appointment[]),
+                  fetchGlobalBranchSlotsAndAppointments(ORDS_BASE_URL).catch(() => ({
+                    slots: [],
+                    appointments: [],
+                  })),
+                ]);
                 const myApptIds = new Set(
-                  appts.filter((a) => a.patient_id === user.patient_id).map((a) => a.appointment_id),
+                  [...appts, ...globalData.appointments]
+                    .filter((a) => Number(a.patient_id) === Number(user.patient_id))
+                    .map((a) => Number(a.appointment_id)),
                 );
-                paymentRows = paymentRows.filter((p) => myApptIds.has(p.appointment_id));
+                paymentRows = paymentRows.filter((p) => myApptIds.has(Number(p.appointment_id)));
               }
               parsed.items = paymentRows;
             } else if (subPath === 'token_queue' && user.role === 'PATIENT') {
@@ -8751,15 +9219,17 @@ async function startServer() {
                 myApptIds.has((t as TokenQueueItem).appointment_id),
               );
             } else if (subPath === 'slots') {
-              const templates = await fetchSlotTemplatesSafe();
+              const [templates, shiftStore] = await Promise.all([
+                fetchSlotTemplatesSafe(),
+                loadShiftStoreHydrated(),
+              ]);
               const rawHqSlots = await fetchOrdsItems<Slot>('slots').catch(() => parsed.items as Slot[]);
-              const confirmedHq = filterConfirmedSlots(rawHqSlots, templates);
+              const confirmedHq = filterConfirmedSlots(rawHqSlots, templates, shiftStore);
               if (user.role === 'DOCTOR' && user.doctor_id && user.doctor_id >= 2001) {
                 const globalData = await fetchGlobalBranchSlotsAndAppointments(
                   ORDS_BASE_URL,
                   user.branch_id ?? undefined,
                 ).catch(() => ({ slots: [], appointments: [] }));
-                const shiftStore = readShiftStore();
                 const openedSet = new Set(shiftStore.opened_slot_keys);
                 const myGlobalSlots: Slot[] = globalData.slots
                   .filter((s) => {
@@ -8778,6 +9248,7 @@ async function startServer() {
                     max_patients_per_slot: s.max_patients_per_slot,
                     booked_patients: s.booked_patients,
                     status: s.status,
+                    confirmed_by_doctor: s.status === 'AVAILABLE' ? ('Y' as const) : s.confirmed_by_doctor,
                     doctor_name: s.doctor_name,
                     department_id: s.department_id,
                     department_name: s.department_name,
@@ -8828,6 +9299,18 @@ async function startServer() {
     filterConfirmedSlots,
     recordOpenedSlotKey,
     fetchSlotTemplatesSafe,
+    onGlobalAppointmentBooked: ({ appointment, consultation_mode }) => {
+      saveAppointmentMetadata({
+        consultation_mode,
+        rescheduled_from_id: null,
+        appointment_ref: appointment.appointment_ref,
+        appointment_id: appointment.appointment_id,
+        patient_id: appointment.patient_id,
+        slot_id: appointment.slot_id,
+        updated_at: new Date().toISOString(),
+      });
+      trackNextHoldExpiry([], readGlobalSidecarStore().global_appointments);
+    },
   });
 
   if (process.env.NODE_ENV !== 'production') {

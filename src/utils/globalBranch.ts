@@ -1,12 +1,19 @@
 import type {
+  Appointment,
+  BranchAdminRecord,
   BranchTier,
+  GlobalAppointment,
   GlobalBranch,
   GlobalBranchDepartment,
   GlobalBranchDoctor,
   GlobalCity,
+  GlobalConsultationType,
   GlobalCountry,
+  GlobalSlot,
   GlobalState,
 } from '../types/opd.ts';
+import { DEFAULT_HOSPITAL_TIMEZONE, isSlotEndExpired } from './calendar.ts';
+import { isAppointmentHoldExpired } from './rules.ts';
 
 export const BRANCH_TIER_LABELS: Record<BranchTier, string> = {
   FLAGSHIP_HQ: 'Flagship HQ',
@@ -133,6 +140,61 @@ export function getBranchDoctors(
     }
     return true;
   });
+}
+
+export function filterConfirmedActiveGlobalSlots(
+  slots: GlobalSlot[],
+  options: {
+    selectedDeptId?: string;
+    branchTimezone?: string | null;
+    branchDoctors?: GlobalBranchDoctor[];
+    now?: Date;
+  } = {},
+): GlobalSlot[] {
+  const tz = options.branchTimezone || DEFAULT_HOSPITAL_TIMEZONE;
+  const now = options.now ?? new Date();
+  const deptId = options.selectedDeptId;
+  const deptDoctorIds =
+    deptId && deptId !== 'ALL' && options.branchDoctors
+      ? new Set(
+          options.branchDoctors
+            .filter((d) => String(d.global_dept_id) === String(deptId))
+            .map((d) => Number(d.global_doctor_id)),
+        )
+      : null;
+
+  return slots
+    .filter((s) => {
+      if (s.status !== 'AVAILABLE') return false;
+      if (Number(s.booked_patients || 0) >= Number(s.max_patients_per_slot || 1)) {
+        return false;
+      }
+      if (s.confirmed_by_doctor !== 'Y') return false;
+      if (
+        isSlotEndExpired(
+          s.slot_date,
+          s.start_time,
+          s.end_time,
+          now,
+          s.branch_timezone || tz,
+        )
+      ) {
+        return false;
+      }
+      if (deptId && deptId !== 'ALL') {
+        const matchesSlotDept = String(s.department_id) === String(deptId);
+        const matchesDeptDoctor =
+          deptDoctorIds !== null && deptDoctorIds.has(Number(s.doctor_id));
+        if (!matchesSlotDept && !matchesDeptDoctor) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const da = String(a.slot_date || '').slice(0, 10);
+      const db = String(b.slot_date || '').slice(0, 10);
+      if (da !== db) return da.localeCompare(db);
+      return String(a.start_time || '').localeCompare(String(b.start_time || ''));
+    });
 }
 
 export function resolveHeadquartersBranch(branches: GlobalBranch[]): GlobalBranch | null {
@@ -277,3 +339,310 @@ export function summarizeNetworkCoverage(params: {
     totalGlobalDoctors: params.globalDoctors.length,
   };
 }
+
+export function mergeGlobalSlotsWithSidecar(
+  remoteSlots: GlobalSlot[],
+  remoteGlobalSlots: GlobalSlot[],
+  sidecarSlots: GlobalSlot[],
+  branchId?: number | null,
+): GlobalSlot[] {
+  const slotMap = new Map<number, GlobalSlot>();
+  for (const s of remoteSlots) {
+    slotMap.set(Number(s.slot_id), s);
+  }
+  for (const s of remoteGlobalSlots) {
+    const id = Number(s.slot_id);
+    // girish_global_api/v1/global-slots SQL already restricts WHERE gs.confirmed_by_doctor = 'Y'
+    slotMap.set(id, {
+      ...(slotMap.get(id) || {}),
+      ...s,
+      confirmed_by_doctor: s.confirmed_by_doctor ?? 'Y',
+    });
+  }
+  for (const s of sidecarSlots) {
+    if (branchId && Number(s.branch_id) !== Number(branchId)) continue;
+    const id = Number(s.slot_id);
+    slotMap.set(id, {
+      ...(slotMap.get(id) || {}),
+      ...s,
+    });
+  }
+  return Array.from(slotMap.values());
+}
+
+export interface GlobalSidecarHoldSlice {
+  global_slots: Array<GlobalSlot & { confirmed_by_doctor?: 'Y' | 'N' }>;
+  global_appointments: GlobalAppointment[];
+}
+
+export function releaseGlobalSlotCapacityInMemory(
+  slots: Array<GlobalSlot & { confirmed_by_doctor?: 'Y' | 'N' }>,
+  slotId: number,
+  fallbackSlot?: Partial<GlobalSlot>,
+): Array<GlobalSlot & { confirmed_by_doctor?: 'Y' | 'N' }> {
+  const idx = slots.findIndex((s) => Number(s.slot_id) === Number(slotId));
+  if (idx >= 0) {
+    const current = slots[idx];
+    const nextBooked = Math.max(0, Number(current.booked_patients || 0) - 1);
+    const maxCap = Math.max(1, Number(current.max_patients_per_slot || 1));
+    const nextStatus =
+      current.status === 'CANCELLED'
+        ? 'CANCELLED'
+        : nextBooked < maxCap
+          ? 'AVAILABLE'
+          : 'SOLD_OUT';
+    const next = [...slots];
+    next[idx] = {
+      ...current,
+      booked_patients: nextBooked,
+      status: nextStatus,
+      confirmed_by_doctor: current.confirmed_by_doctor ?? 'Y',
+    };
+    return next;
+  }
+  if (!fallbackSlot) return slots;
+  return [
+    ...slots,
+    {
+      slot_id: Number(slotId),
+      doctor_id: Number(fallbackSlot.doctor_id || 0),
+      doctor_name: fallbackSlot.doctor_name || `Doctor #${fallbackSlot.doctor_id || 0}`,
+      department_id: Number(fallbackSlot.department_id || 0),
+      department_name: fallbackSlot.department_name || 'OPD',
+      slot_date: String(fallbackSlot.slot_date || ''),
+      start_time: String(fallbackSlot.start_time || ''),
+      end_time: String(fallbackSlot.end_time || ''),
+      max_patients_per_slot: Math.max(1, Number(fallbackSlot.max_patients_per_slot || 1)),
+      booked_patients: 0,
+      status: 'AVAILABLE',
+      confirmed_by_doctor: fallbackSlot.confirmed_by_doctor ?? 'Y',
+      branch_id: Number(fallbackSlot.branch_id || 0),
+      branch_code: String(fallbackSlot.branch_code || `BR-${fallbackSlot.branch_id || 0}`),
+      branch_name: String(fallbackSlot.branch_name || 'CarePulse Global Branch'),
+      branch_timezone: String(fallbackSlot.branch_timezone || DEFAULT_HOSPITAL_TIMEZONE),
+      currency_code: String(fallbackSlot.currency_code || 'INR'),
+      country_code: String(fallbackSlot.country_code || 'IN'),
+      country_name: String(fallbackSlot.country_name || 'India'),
+      branch_resolution: fallbackSlot.branch_resolution || 'LINKED',
+    },
+  ];
+}
+
+export function expireOverdueGlobalHoldsInMemory<T extends GlobalSidecarHoldSlice>(
+  store: T,
+  nowMs = Date.now(),
+): {
+  updated: boolean;
+  expiredAppointments: GlobalAppointment[];
+  nextStore: T;
+} {
+  const overdue = store.global_appointments.filter((a) => isAppointmentHoldExpired(a, nowMs));
+  if (overdue.length === 0) {
+    return { updated: false, expiredAppointments: [], nextStore: store };
+  }
+  const overdueIds = new Set(overdue.map((a) => Number(a.appointment_id)));
+  let nextSlots = [...store.global_slots];
+  for (const exp of overdue) {
+    nextSlots = releaseGlobalSlotCapacityInMemory(nextSlots, exp.slot_id, {
+      slot_id: exp.slot_id,
+      doctor_id: exp.doctor_id,
+      doctor_name: exp.doctor_name,
+      department_id: exp.department_id,
+      department_name: exp.department_name,
+      slot_date: exp.slot_date,
+      start_time: exp.start_time,
+      end_time: exp.end_time,
+      branch_id: exp.branch_id,
+      branch_code: exp.branch_code,
+      branch_name: exp.branch_name,
+      branch_timezone: exp.branch_timezone,
+      currency_code: exp.currency_code,
+      country_code: exp.country_code,
+      country_name: exp.country_name,
+      branch_resolution: exp.branch_resolution,
+      confirmed_by_doctor: 'Y',
+    });
+  }
+  const nextAppts = store.global_appointments.map((a) =>
+    overdueIds.has(Number(a.appointment_id))
+      ? { ...a, status: 'CANCELLED' as const, hold_expires_at: null }
+      : a,
+  );
+  return {
+    updated: true,
+    expiredAppointments: overdue,
+    nextStore: {
+      ...store,
+      global_slots: nextSlots,
+      global_appointments: nextAppts,
+    },
+  };
+}
+
+export function mergeCoreAndGlobalAppointments(
+  coreAppointments: Appointment[],
+  globalAppointments: GlobalAppointment[],
+  globalDoctors: GlobalBranchDoctor[] = [],
+  branches: GlobalBranch[] = [],
+): Appointment[] {
+  const globalById = new Map<number, GlobalAppointment>();
+  const globalByRef = new Map<string, GlobalAppointment>();
+  for (const ga of globalAppointments) {
+    globalById.set(Number(ga.appointment_id), ga);
+    if (ga.appointment_ref) globalByRef.set(ga.appointment_ref, ga);
+  }
+  const globalDocById = new Map<number, GlobalBranchDoctor>();
+  for (const gd of globalDoctors) {
+    globalDocById.set(Number(gd.global_doctor_id), gd);
+  }
+  const branchById = new Map<number, GlobalBranch>();
+  for (const b of branches) {
+    branchById.set(Number(b.branch_id), b);
+  }
+
+  const seenIds = new Set<number>();
+  const seenRefs = new Set<string>();
+  const merged: Appointment[] = [];
+
+  for (const core of coreAppointments) {
+    const id = Number(core.appointment_id);
+    seenIds.add(id);
+    if (core.appointment_ref) seenRefs.add(core.appointment_ref);
+    const matchingGlobal =
+      globalById.get(id) || (core.appointment_ref ? globalByRef.get(core.appointment_ref) : undefined);
+    const branch = matchingGlobal ? branchById.get(Number(matchingGlobal.branch_id)) : undefined;
+    merged.push({
+      ...core,
+      ...(matchingGlobal
+        ? {
+            branch_id: matchingGlobal.branch_id,
+            branch_code: matchingGlobal.branch_code || branch?.branch_code || null,
+            branch_name: matchingGlobal.branch_name || branch?.branch_name || null,
+            branch_timezone: matchingGlobal.branch_timezone || branch?.timezone_iana || null,
+            currency_code: matchingGlobal.currency_code || branch?.currency_code || null,
+          }
+        : {}),
+    });
+  }
+
+  for (const ga of globalAppointments) {
+    const id = Number(ga.appointment_id);
+    if (seenIds.has(id)) continue;
+    if (ga.appointment_ref && seenRefs.has(ga.appointment_ref)) continue;
+    seenIds.add(id);
+    if (ga.appointment_ref) seenRefs.add(ga.appointment_ref);
+    const gd = globalDocById.get(Number(ga.doctor_id));
+    const branch = branchById.get(Number(ga.branch_id));
+    merged.push({
+      appointment_id: id,
+      appointment_ref: ga.appointment_ref,
+      patient_id: ga.patient_id,
+      patient_name: ga.patient_name,
+      slot_id: ga.slot_id,
+      status: ga.status,
+      hold_expires_at: ga.hold_expires_at ?? null,
+      created_on: ga.created_on,
+      booking_source: ga.booking_source === 'WALK_IN' ? 'WALK_IN' : 'ONLINE',
+      consultation_mode: ga.consultation_mode === 'ONLINE' ? 'ONLINE' : 'FACE_TO_FACE',
+      slot_date: ga.slot_date ?? null,
+      start_time: ga.start_time ?? null,
+      end_time: ga.end_time ?? null,
+      doctor_id: ga.doctor_id ?? null,
+      doctor_name:
+        ga.doctor_name ||
+        (gd ? `Dr. ${gd.first_name} ${gd.last_name}` : null),
+      department_id: ga.department_id ?? gd?.global_dept_id ?? null,
+      department_name: ga.department_name || gd?.department_name || null,
+      consultation_fee: gd?.local_consultation_fee ?? null,
+      branch_id: ga.branch_id,
+      branch_code: ga.branch_code || branch?.branch_code || null,
+      branch_name: ga.branch_name || branch?.branch_name || null,
+      branch_timezone: ga.branch_timezone || branch?.timezone_iana || null,
+      currency_code: ga.currency_code || branch?.currency_code || gd?.currency_code || null,
+    });
+  }
+
+  return merged.sort((a, b) => {
+    const ta = a.created_on ? new Date(a.created_on).getTime() : 0;
+    const tb = b.created_on ? new Date(b.created_on).getTime() : 0;
+    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+      return tb - ta;
+    }
+    return Number(b.appointment_id) - Number(a.appointment_id);
+  });
+}
+
+export function reconcileBranchAdminsWithBranches(
+  admins: BranchAdminRecord[],
+  branches: GlobalBranch[],
+): BranchAdminRecord[] {
+  if (!branches.length) return admins;
+  const byCode = new Map<string, GlobalBranch>();
+  const byId = new Map<number, GlobalBranch>();
+  for (const b of branches) {
+    if (b.branch_code) byCode.set(b.branch_code.trim().toUpperCase(), b);
+    byId.set(Number(b.branch_id), b);
+  }
+  return admins.map((adm) => {
+    const codeKey = (adm.branch_code || '').trim().toUpperCase();
+    const matched = (codeKey ? byCode.get(codeKey) : undefined) || byId.get(Number(adm.branch_id));
+    if (!matched) return adm;
+    return {
+      ...adm,
+      branch_id: Number(matched.branch_id),
+      branch_code: matched.branch_code,
+      branch_name: matched.branch_name,
+      city: matched.city,
+      currency_code: matched.currency_code,
+      country_code: matched.country_code,
+      country_name: matched.country_name,
+    };
+  });
+}
+
+export function reconcileConsultationTypesWithBranches(
+  types: GlobalConsultationType[],
+  branches: GlobalBranch[],
+): GlobalConsultationType[] {
+  if (!branches.length) return types;
+  const byCode = new Map<string, GlobalBranch>();
+  const byId = new Map<number, GlobalBranch>();
+  for (const b of branches) {
+    if (b.branch_code) byCode.set(b.branch_code.trim().toUpperCase(), b);
+    byId.set(Number(b.branch_id), b);
+  }
+  return types.map((ct) => {
+    const codeKey = (ct.branch_code || '').trim().toUpperCase();
+    const matched = (codeKey ? byCode.get(codeKey) : undefined) || byId.get(Number(ct.branch_id));
+    if (!matched) return ct;
+    return {
+      ...ct,
+      branch_id: Number(matched.branch_id),
+      branch_code: matched.branch_code,
+      branch_name: matched.branch_name,
+      city: matched.city,
+      currency_code: matched.currency_code,
+      country_code: matched.country_code,
+      country_name: matched.country_name,
+    };
+  });
+}
+
+export function filterGlobalConsultationTypes(
+  items: GlobalConsultationType[],
+  opts: { branchId?: number | string | null; search?: string } = {},
+): GlobalConsultationType[] {
+  const q = (opts.search || '').trim().toLowerCase();
+  return items.filter((ct) => {
+    if (ct.is_active === 'N') return false;
+    if (opts.branchId && opts.branchId !== 'ALL' && Number(ct.branch_id) !== Number(opts.branchId)) {
+      return false;
+    }
+    if (q) {
+      const hay = `${ct.consultation_type_name} ${ct.department_name || ''} ${ct.branch_name || ''} ${ct.branch_code || ''} ${ct.description || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+

@@ -192,6 +192,12 @@ function PortalContent() {
     }
   }, [user, loadDashboard]);
 
+  useEffect(() => {
+    if (user && activeRoute === 'dashboard') {
+      void loadDashboard();
+    }
+  }, [activeRoute, user, loadDashboard]);
+
   // Periodically check if any doctor appointment has crossed its slot end time
   useEffect(() => {
     if (!user || user.role !== 'DOCTOR') return;
@@ -621,7 +627,7 @@ function PortalContent() {
       case 'review-moderation':
         return <ReviewModerationPage />;
       case 'global-network':
-        return <GlobalNetworkPage onNavigate={navigate} />;
+        return <GlobalNetworkPage onNavigate={navigate} onDataChanged={loadDashboard} />;
       case 'global-management':
         return <GlobalManagementPage onNavigate={navigate} />;
       case 'profile':

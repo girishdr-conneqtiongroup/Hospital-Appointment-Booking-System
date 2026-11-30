@@ -177,6 +177,11 @@ export interface Appointment {
   refund_percentage?: number | null;
   refund_rule_name?: string | null;
   cancellation_fee?: number | null;
+  branch_id?: number | null;
+  branch_code?: string | null;
+  branch_name?: string | null;
+  branch_timezone?: string | null;
+  currency_code?: string | null;
 }
 
 export interface Payment {
@@ -197,6 +202,9 @@ export interface Payment {
   refund_rule_name?: string | null;
   cancellation_fee?: number | null;
   cancelled_at?: string | null;
+  branch_id?: number | null;
+  branch_name?: string | null;
+  currency_code?: string | null;
 }
 
 export interface TokenQueueItem {
@@ -538,6 +546,10 @@ export interface DashboardSummaryResponse {
   doctor_slots_today_count?: number;
   doctor_on_leave_today?: boolean;
   pending_outcome_appointments?: Appointment[];
+  branch_id?: number | null;
+  branch_name?: string | null;
+  branch_code?: string | null;
+  branch_currency?: string | null;
 }
 
 export type RouteKey =

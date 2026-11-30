@@ -33,6 +33,7 @@ import { globalApi } from '../../services/globalApi';
 import { useToast } from '../../context/ToastContext';
 import { canAccessRoute, hasModulePermission } from '../../utils/permissions';
 import { GLOBAL_HERO_IMAGE, getCountryVisual } from '../../utils/globalBranchMedia';
+import { formatGlobalCurrency } from '../../utils/globalBranch';
 import {
   canCancelAppointment,
   canConfirmHeldAppointment,
@@ -45,6 +46,10 @@ import {
 } from '../../utils/rules';
 import { ConsultationModeBadge, StatusIndicator } from '../../components/layout/StatusIndicator';
 import { PersonAvatar } from '../../components/common/PersonAvatar';
+import {
+  AppointmentPaymentModal,
+  type PaymentModalAppointmentDetails,
+} from '../../components/modals/AppointmentPaymentModal';
 
 interface PatientDashboardProps {
   user: AuthUser;
@@ -71,7 +76,9 @@ export function PatientDashboard({
   const { metrics, patient_profile } = data;
   const canBook = canAccessRoute(user, 'book-appointment');
   const showAppointments = canAccessRoute(user, 'appointments');
-  const canConfirm = hasModulePermission(user, 'APPOINTMENTS', 'UPDATE');
+  const canConfirm =
+    hasModulePermission(user, 'APPOINTMENTS', 'UPDATE') ||
+    (user.role === 'PATIENT' && hasModulePermission(user, 'APPOINTMENTS', 'CREATE'));
   const canCancel = hasModulePermission(user, 'APPOINTMENTS', 'DELETE');
   const showPayments = hasModulePermission(user, 'PAYMENTS', 'VIEW');
   const showPrescriptions = canAccessRoute(user, 'prescriptions');
@@ -79,6 +86,8 @@ export function PatientDashboard({
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyApptId, setBusyApptId] = useState<number | null>(null);
+  const [paymentTarget, setPaymentTarget] = useState<PaymentModalAppointmentDetails | null>(null);
+  const [paymentBusy, setPaymentBusy] = useState(false);
   const autoSweptRef = useRef<Set<number>>(new Set());
   const [globalNetwork, setGlobalNetwork] = useState<GlobalNetworkPayload | null>(null);
   const [globalProfile, setGlobalProfile] = useState<GlobalPatientProfile | null>(null);
@@ -120,16 +129,59 @@ export function PatientDashboard({
     onRefresh();
   }, [data.recent_appointments, nowMs, onRefresh]);
 
-  const handleQuickHoldAction = async (appt: Appointment, action: 'confirm' | 'cancel') => {
+  const handleOpenConfirmPaymentModal = (appt: Appointment) => {
+    const doc = data.doctors.find((d) => d.doctor_id === appt.doctor_id);
+    const fee = Number(appt.consultation_fee ?? doc?.consultation_fee ?? 0);
+    setPaymentTarget({
+      appointment_id: appt.appointment_id,
+      appointment_ref: appt.appointment_ref,
+      doctor_name:
+        appt.doctor_name ||
+        (doc ? `Dr. ${doc.first_name} ${doc.last_name}` : `Slot #${appt.slot_id}`),
+      department_name: appt.department_name || 'OPD',
+      patient_name: appt.patient_name,
+      slot_date: appt.slot_date,
+      start_time: appt.start_time,
+      end_time: appt.end_time,
+      consultation_mode: appt.consultation_mode,
+      consultation_fee: fee,
+      currency_code: appt.currency_code ?? null,
+    });
+  };
+
+  const handlePayAndConfirmAppointment = async (
+    paymentMethod: 'UPI' | 'CARD' | 'NET_BANKING' | 'CASH',
+  ) => {
+    if (!paymentTarget) return;
+    setPaymentBusy(true);
+    try {
+      const res = await apiClient.payAndConfirmAppointment(paymentTarget.appointment_id, {
+        payment_method: paymentMethod,
+      });
+      const code = (paymentTarget.currency_code || 'INR').trim().toUpperCase();
+      const formattedFee =
+        code === 'INR'
+          ? formatCurrencyInr(paymentTarget.consultation_fee)
+          : formatGlobalCurrency(paymentTarget.consultation_fee, code);
+      notify(
+        `Paid ${formattedFee} (${res.payment_ref || paymentMethod}) · Appointment ${paymentTarget.appointment_ref} confirmed!`,
+        'success',
+      );
+      setPaymentTarget(null);
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Payment or confirmation failed', 'error');
+      onRefresh();
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
+
+  const handleQuickHoldAction = async (appt: Appointment, action: 'cancel') => {
     setBusyApptId(appt.appointment_id);
     try {
-      if (action === 'confirm') {
-        await apiClient.confirmAppointment(appt.appointment_id);
-        notify(`Appointment ${appt.appointment_ref} confirmed`, 'success');
-      } else {
-        await apiClient.cancelAppointment(appt.appointment_id);
-        notify(`Appointment ${appt.appointment_ref} cancelled and slot released`, 'success');
-      }
+      await apiClient.cancelAppointment(appt.appointment_id);
+      notify(`Appointment ${appt.appointment_ref} cancelled and slot released`, 'success');
       onRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : `Unable to ${action} appointment`, 'error');
@@ -590,11 +642,11 @@ export function PatientDashboard({
                                       <button
                                         type="button"
                                         disabled={isBusy}
-                                        onClick={() => void handleQuickHoldAction(appt, 'confirm')}
+                                        onClick={() => handleOpenConfirmPaymentModal(appt)}
                                         className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
                                       >
                                         <Check className="h-3 w-3" aria-hidden="true" />
-                                        <span>Confirm</span>
+                                        <span>Confirm &amp; Pay</span>
                                       </button>
                                     )}
                                     {cancelAllowed && (
@@ -663,6 +715,14 @@ export function PatientDashboard({
           </div>
         </section>
       </div>
+
+      <AppointmentPaymentModal
+        open={Boolean(paymentTarget)}
+        appointment={paymentTarget}
+        onPayAndConfirm={handlePayAndConfirmAppointment}
+        onClose={() => setPaymentTarget(null)}
+        busy={paymentBusy}
+      />
     </div>
   );
 }

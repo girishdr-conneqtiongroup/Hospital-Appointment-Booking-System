@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { CreditCard, ShieldCheck, Stethoscope } from 'lucide-react';
 import type { ConsultationMode } from '../../types/opd';
 import { formatCurrencyInr, formatDisplayDate } from '../../utils/rules';
+import { formatGlobalCurrency } from '../../utils/globalBranch';
 import { Modal } from '../common/Modal';
 
 export interface PaymentModalAppointmentDetails {
@@ -15,6 +16,12 @@ export interface PaymentModalAppointmentDetails {
   end_time?: string | null;
   consultation_mode?: ConsultationMode | string | null;
   consultation_fee: number;
+  currency_code?: string | null;
+}
+
+function formatPaymentFee(amount: number, currencyCode?: string | null): string {
+  const code = (currencyCode || 'INR').trim().toUpperCase();
+  return code === 'INR' ? formatCurrencyInr(amount) : formatGlobalCurrency(amount, code);
 }
 
 interface AppointmentPaymentModalProps {
@@ -84,7 +91,7 @@ export function AppointmentPaymentModal({
                 Doctor Fee
               </p>
               <p className="font-mono text-lg font-bold text-teal-950 tabular-nums">
-                {formatCurrencyInr(feeAmount)}
+                {formatPaymentFee(feeAmount, appointment.currency_code)}
               </p>
             </div>
           </div>
@@ -187,7 +194,9 @@ export function AppointmentPaymentModal({
           >
             <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
-              {busy ? 'Processing Payment...' : `Pay ${formatCurrencyInr(feeAmount)} & Finish Booking`}
+              {busy
+                ? 'Processing Payment...'
+                : `Pay ${formatPaymentFee(feeAmount, appointment.currency_code)} & Finish Booking`}
             </span>
           </button>
         </div>

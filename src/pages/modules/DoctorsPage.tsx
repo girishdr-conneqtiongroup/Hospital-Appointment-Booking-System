@@ -434,10 +434,18 @@ export function DoctorsPage() {
       inspectDoctor
         ? slots.filter((s) => {
             if (s.doctor_id !== inspectDoctor.doctor_id || s.status === 'CANCELLED') return false;
+            if (
+              user?.role === 'PATIENT' &&
+              (s.status !== 'AVAILABLE' ||
+                s.booked_patients >= s.max_patients_per_slot ||
+                s.confirmed_by_doctor !== 'Y')
+            ) {
+              return false;
+            }
             return !isSlotEndExpired(s.slot_date, s.start_time, s.end_time);
           })
         : [],
-    [inspectDoctor, slots],
+    [inspectDoctor, slots, user?.role],
   );
 
   const columns: DataColumn<DoctorDirectoryRow>[] = [

@@ -162,7 +162,7 @@ export function PatientBookingCalendar({
     return slots
       .filter((s) => {
         if (s.status !== 'AVAILABLE' || s.booked_patients >= s.max_patients_per_slot) return false;
-        if (isPatientRole && s.confirmed_by_doctor === 'N') return false;
+        if (isPatientRole && s.confirmed_by_doctor !== 'Y') return false;
         const dStr = getIsoDatePart(s.slot_date);
         if (!dStr) return false;
         if (isSlotEndExpired(dStr, s.start_time, s.end_time)) return false;

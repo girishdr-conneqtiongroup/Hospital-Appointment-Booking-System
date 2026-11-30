@@ -15,6 +15,7 @@ import {
   getIsoDatePart,
   isAppointmentHoldExpired,
 } from '../../utils/rules';
+import { formatGlobalCurrency } from '../../utils/globalBranch';
 import { getAppointmentsAwaitingOutcome, isSlotEndExpired } from '../../utils/calendar';
 import {
   evaluateCancellationRefund,
@@ -37,6 +38,11 @@ interface AppointmentsPageProps {
   mode?: 'list' | 'book' | 'history';
   onModeHandled?: () => void;
   onDataChanged?: () => Promise<void> | void;
+}
+
+function formatAppointmentFee(amount?: number | null, currencyCode?: string | null): string {
+  const code = (currencyCode || 'INR').trim().toUpperCase();
+  return code === 'INR' ? formatCurrencyInr(amount) : formatGlobalCurrency(amount, code);
 }
 
 export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }: AppointmentsPageProps) {
@@ -171,6 +177,7 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
       end_time: appt.end_time,
       consultation_mode: appt.consultation_mode,
       consultation_fee: fee,
+      currency_code: appt.currency_code ?? null,
     });
   };
 
@@ -184,7 +191,7 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
         payment_method: paymentMethod,
       });
       notify(
-        `Paid ${formatCurrencyInr(paymentTarget.consultation_fee)} (${res.payment_ref || paymentMethod}) · Appointment ${paymentTarget.appointment_ref} confirmed!`,
+        `Paid ${formatAppointmentFee(paymentTarget.consultation_fee, paymentTarget.currency_code)} (${res.payment_ref || paymentMethod}) · Appointment ${paymentTarget.appointment_ref} confirmed!`,
         'success',
       );
       setPaymentTarget(null);
@@ -206,7 +213,7 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
         const res = await apiClient.cancelAppointment(appointment.appointment_id);
         if (res.refund?.applicable && res.refund.refund_status === 'REFUND_PENDING') {
           notify(
-            `Appointment ${appointment.appointment_ref} cancelled & slot freed. Refund of ${formatCurrencyInr(res.refund.refund_amount)} (${res.refund.refund_percentage}% · ${res.refund.refund_rule_name}) will be completed within 2 hours.`,
+            `Appointment ${appointment.appointment_ref} cancelled & slot freed. Refund of ${formatAppointmentFee(res.refund.refund_amount, appointment.currency_code)} (${res.refund.refund_percentage}% · ${res.refund.refund_rule_name}) will be completed within 2 hours.`,
             'success',
           );
         } else if (res.refund?.applicable && res.refund.refund_status === 'NO_REFUND') {
@@ -296,6 +303,19 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
         : [],
     [appointments, user?.role, user?.doctor_id],
   );
+  const doctorFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of doctors) {
+      map.set(String(d.doctor_id), `Dr. ${d.first_name} ${d.last_name}`);
+    }
+    for (const a of appointments) {
+      if (a.doctor_id != null && a.doctor_name) {
+        const key = String(a.doctor_id);
+        if (!map.has(key)) map.set(key, a.doctor_name);
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [doctors, appointments]);
 
   const columns: DataColumn<Appointment>[] = [
     {
@@ -333,8 +353,13 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
           <p className="text-slate-900">{row.doctor_name || `Slot #${row.slot_id}`}</p>
           <p className="text-xs text-slate-500">
             {row.department_name || 'OPD'}
-            {row.consultation_fee ? ` · ${formatCurrencyInr(row.consultation_fee)}` : ''}
+            {row.consultation_fee
+              ? ` · ${formatAppointmentFee(row.consultation_fee, row.currency_code)}`
+              : ''}
           </p>
+          {row.branch_name && (
+            <p className="text-[11px] font-medium text-teal-700">{row.branch_name}</p>
+          )}
         </div>
       ),
     },
@@ -365,13 +390,13 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
               Will refund within 2 hours
               {row.refund_due_at ? ` (${formatRefundRemaining(row.refund_due_at, nowMs)} left)` : ''}
               {row.refund_amount != null
-                ? ` · ${formatCurrencyInr(row.refund_amount)} (${row.refund_percentage ?? 0}%)`
+                ? ` · ${formatAppointmentFee(row.refund_amount, row.currency_code)} (${row.refund_percentage ?? 0}%)`
                 : ''}
             </p>
           )}
           {row.status === 'CANCELLED' && row.refund_status === 'REFUNDED' && (
             <p className="text-[11px] font-medium text-emerald-700">
-              Refunded {formatCurrencyInr(row.refund_amount)} ({row.refund_percentage ?? 0}%
+              Refunded {formatAppointmentFee(row.refund_amount, row.currency_code)} ({row.refund_percentage ?? 0}%
               {row.refund_rule_name ? ` · ${row.refund_rule_name}` : ''})
             </p>
           )}
@@ -612,9 +637,9 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-teal-700 focus:outline-none"
               >
                 <option value="ALL">All Doctors</option>
-                {doctors.map((d) => (
-                  <option key={d.doctor_id} value={String(d.doctor_id)}>
-                    Dr. {d.first_name} {d.last_name}
+                {doctorFilterOptions.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
                   </option>
                 ))}
               </select>
@@ -699,9 +724,9 @@ export function AppointmentsPage({ mode = 'list', onModeHandled, onDataChanged }
                       paidAmount: paidAmt,
                     });
                     if (preview.refund_status === 'REFUND_PENDING') {
-                      return `Ref ${appt.appointment_ref} for ${appt.patient_name}. Paid ${formatCurrencyInr(paidAmt)}. Applicable rule "${preview.rule_name}" grants ${preview.refund_percentage}% refund (${formatCurrencyInr(preview.refund_amount)}). Status will show "Will refund within 2 hours" and complete automatically in 2 hours. The slot will be released immediately for other patients.`;
+                      return `Ref ${appt.appointment_ref} for ${appt.patient_name}. Paid ${formatAppointmentFee(paidAmt, appt.currency_code)}. Applicable rule "${preview.rule_name}" grants ${preview.refund_percentage}% refund (${formatAppointmentFee(preview.refund_amount, appt.currency_code)}). Status will show "Will refund within 2 hours" and complete automatically in 2 hours. The slot will be released immediately for other patients.`;
                     }
-                    return `Ref ${appt.appointment_ref} for ${appt.patient_name}. Paid ${formatCurrencyInr(paidAmt)}. Applicable rule "${preview.rule_name}" grants 0% refund. The slot will be released immediately for other patients.`;
+                    return `Ref ${appt.appointment_ref} for ${appt.patient_name}. Paid ${formatAppointmentFee(paidAmt, appt.currency_code)}. Applicable rule "${preview.rule_name}" grants 0% refund. The slot will be released immediately for other patients.`;
                   }
                   return `Ref ${appt.appointment_ref} for ${appt.patient_name}. Cancelling releases the slot immediately for other patients to book.${cancellationRules.length > 0 ? ` Refund rules: ${cancellationRules.map((r) => `${r.rule_name} (${r.refund_percentage}%)`).join(' · ')}.` : ''}`;
                 })()

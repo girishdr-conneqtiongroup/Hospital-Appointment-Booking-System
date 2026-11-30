@@ -7,10 +7,16 @@ import { useToast } from '../../context/ToastContext';
 import { hasModulePermission } from '../../utils/permissions';
 import { buildCsvString, downloadCsvFile } from '../../utils/csv';
 import { formatCurrencyInr, formatDisplayDateTime } from '../../utils/rules';
+import { formatGlobalCurrency } from '../../utils/globalBranch';
 import { formatRefundRemaining, isRefundCompletionDue } from '../../utils/refunds';
 import { DataTable, type DataColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { StatusIndicator } from '../../components/layout/StatusIndicator';
+
+function formatPaymentAmount(amount?: number | null, currencyCode?: string | null): string {
+  const code = (currencyCode || 'INR').trim().toUpperCase();
+  return code === 'INR' ? formatCurrencyInr(amount) : formatGlobalCurrency(amount, code);
+}
 
 export function PaymentsPage() {
   const { user } = useAuth();
@@ -132,9 +138,14 @@ export function PaymentsPage() {
       key: 'appt_ref',
       header: 'Appointment Ref',
       render: (row) => (
-        <span className="font-mono text-xs text-slate-700 tabular-nums">
-          {row.appointment_ref}
-        </span>
+        <div>
+          <span className="font-mono text-xs text-slate-700 tabular-nums">
+            {row.appointment_ref}
+          </span>
+          {row.branch_name && (
+            <p className="text-[11px] text-slate-500">{row.branch_name}</p>
+          )}
+        </div>
       ),
     },
     {
@@ -148,7 +159,7 @@ export function PaymentsPage() {
       align: 'right',
       render: (row) => (
         <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-          {formatCurrencyInr(row.amount)}
+          {formatPaymentAmount(row.amount, row.currency_code)}
         </span>
       ),
     },
@@ -163,14 +174,14 @@ export function PaymentsPage() {
               It will refund within 2 hours
               {row.refund_due_at ? ` · ${formatRefundRemaining(row.refund_due_at, nowMs)} left` : ''}
               {row.refund_amount != null
-                ? ` · ${formatCurrencyInr(row.refund_amount)} (${row.refund_percentage ?? 0}%${row.refund_rule_name ? ` · ${row.refund_rule_name}` : ''})`
+                ? ` · ${formatPaymentAmount(row.refund_amount, row.currency_code)} (${row.refund_percentage ?? 0}%${row.refund_rule_name ? ` · ${row.refund_rule_name}` : ''})`
                 : ''}
             </p>
           )}
           {row.status === 'REFUNDED' && (
             <p className="text-[11px] font-medium text-emerald-700">
               {row.refund_amount != null
-                ? `Refunded ${formatCurrencyInr(row.refund_amount)} (${row.refund_percentage ?? 100}%${row.refund_rule_name ? ` · ${row.refund_rule_name}` : ''})`
+                ? `Refunded ${formatPaymentAmount(row.refund_amount, row.currency_code)} (${row.refund_percentage ?? 100}%${row.refund_rule_name ? ` · ${row.refund_rule_name}` : ''})`
                 : 'Refund completed'}
             </p>
           )}

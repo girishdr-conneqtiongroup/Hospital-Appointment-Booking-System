@@ -41,6 +41,7 @@ import {
   convertLocalToInr,
   filterBranchesByHierarchy,
   filterCitiesByStateOrCountry,
+  filterConfirmedActiveGlobalSlots,
   filterStatesByCountry,
   formatGlobalCurrency,
   getBranchDepartments,
@@ -58,9 +59,10 @@ import { DashboardSkeleton } from '../../components/layout/SkeletonBlock';
 
 interface GlobalNetworkPageProps {
   onNavigate: (route: RouteKey) => void;
+  onDataChanged?: () => Promise<void> | void;
 }
 
-export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
+export function GlobalNetworkPage({ onNavigate, onDataChanged }: GlobalNetworkPageProps) {
   const { user } = useAuth();
   const { notify } = useToast();
   const isPatient = user?.role === 'PATIENT';
@@ -213,10 +215,11 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
         consultation_mode: bookingMode,
       });
       notify(
-        `Branch appointment held (${res.appointment_ref || 'CONFIRMED'}). Visit Appointments to pay & confirm.`,
+        `Branch appointment held for 10 minutes (${res.appointment_ref || 'HELD'}). Visit My Appointments to Confirm & Pay or Cancel.`,
         'success',
       );
       await openBranchModal(selectedBranch);
+      await onDataChanged?.();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to book branch slot', 'error');
     } finally {
@@ -1350,12 +1353,23 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
                   : []),
               ];
 
-              const visibleConfirmedSlots = branchSlots.filter(
-                (s) =>
-                  s.status === 'AVAILABLE' &&
-                  s.booked_patients < s.max_patients_per_slot &&
-                  s.confirmed_by_doctor !== 'N',
+              const allBranchGlobalDocs = globalDoctors.filter(
+                (d) => Number(d.branch_id) === Number(selectedBranch.branch_id) && d.is_active !== 'N',
               );
+
+              const visibleConfirmedSlots = filterConfirmedActiveGlobalSlots(branchSlots, {
+                selectedDeptId,
+                branchTimezone: selectedBranch.timezone_iana,
+                branchDoctors: allBranchGlobalDocs,
+              });
+
+              const showSlotsSection = canBookSlot
+                ? visibleConfirmedSlots.length > 0
+                : visibleConfirmedSlots.length > 0 || canOpenBranchSlot;
+
+              if (!showSlotsSection) {
+                return null;
+              }
 
               return (
                 <div className="border-t border-slate-200 pt-4">
@@ -1366,17 +1380,19 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
                       </h5>
                       <p className="text-xs text-slate-500">
                         {canBookSlot
-                          ? `Only slots explicitly confirmed by doctors at ${selectedBranch.branch_code} are shown for booking.`
-                          : `Read-only confirmed slot schedule at ${selectedBranch.branch_code}. Booking is enabled only in Patient portals.`}
+                          ? `Only active slots explicitly confirmed by doctors at ${selectedBranch.branch_code} are shown for booking.`
+                          : visibleConfirmedSlots.length > 0
+                            ? `Doctor-confirmed active consultation schedule at ${selectedBranch.branch_code}.`
+                            : `Open and confirm consultation slots at ${selectedBranch.branch_code}.`}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {selectedBranch.is_headquarters === 'Y' && (
+                      {canBookSlot && selectedBranch.is_headquarters === 'Y' && (
                         <button
                           type="button"
                           onClick={() => {
                             setSelectedBranch(null);
-                            onNavigate(isPatient ? 'book-appointment' : 'appointments');
+                            onNavigate('book-appointment');
                           }}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
                         >
@@ -1477,7 +1493,7 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
                     </form>
                   )}
 
-                  {canBookSlot && (
+                  {canBookSlot && visibleConfirmedSlots.length > 0 && (
                     <div className="mt-3 flex flex-wrap items-center gap-3">
                       <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs">
                         <button
@@ -1508,14 +1524,7 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
 
                   {slotsLoading ? (
                     <p className="mt-3 text-xs text-slate-500">Loading confirmed branch slots...</p>
-                  ) : visibleConfirmedSlots.length === 0 ? (
-                    <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-                      No confirmed slots published yet for {selectedBranch.branch_name}.{' '}
-                      {selectedBranch.is_headquarters === 'Y'
-                        ? 'Confirmed doctor availability will appear here once opened.'
-                        : 'Doctors or the assigned branch administrator can confirm slots above.'}
-                    </div>
-                  ) : (
+                  ) : visibleConfirmedSlots.length > 0 ? (
                     <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       {visibleConfirmedSlots.slice(0, 8).map((slot) => (
                         <div
@@ -1524,7 +1533,7 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
                         >
                           <div className="min-w-0">
                             <p className="truncate text-xs font-semibold text-slate-900">
-                              Dr. {slot.doctor_name} · {slot.department_name}
+                              {slot.doctor_name.startsWith('Dr.') ? slot.doctor_name : `Dr. ${slot.doctor_name}`} · {slot.department_name}
                             </p>
                             <p className="mt-0.5 font-mono text-[11px] text-slate-600 tabular-nums">
                               {formatDisplayDate(slot.slot_date)} · {slot.start_time}–{slot.end_time}
@@ -1540,14 +1549,14 @@ export function GlobalNetworkPage({ onNavigate }: GlobalNetworkPageProps) {
                               {bookingBusySlotId === slot.slot_id ? 'Booking...' : 'Book Slot'}
                             </button>
                           ) : (
-                            <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600">
-                              Confirmed · View Only
+                            <span className="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-800">
+                              Confirmed
                             </span>
                           )}
                         </div>
                       ))}
                     </div>
-                  )}
+                  ) : null}
                 </div>
               );
             })()}

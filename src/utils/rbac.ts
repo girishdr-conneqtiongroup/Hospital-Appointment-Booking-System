@@ -456,12 +456,14 @@ export interface TargetMutationCheck {
 }
 
 export function canActorModifyTargetUser(
-  actor: Pick<AuthUser, 'user_id' | 'email' | 'role' | 'permissions'>,
+  actor: Pick<AuthUser, 'user_id' | 'email' | 'role' | 'permissions' | 'branch_id' | 'portal_scope'>,
   target: {
     user_id?: number;
     email?: string | null;
     role: RoleName;
     status?: AccountStatus;
+    branch_id?: number | null;
+    portal_scope?: 'HQ' | 'GLOBAL_BRANCH';
   },
   operation: 'STATUS' | 'ROLE' | 'PERMISSIONS' | 'RESET_PASSWORD',
   newRole?: RoleName,
@@ -528,6 +530,38 @@ export function canActorModifyTargetUser(
         allowed: false,
         reason: 'Only the Super Admin can grant or revoke individual user permissions.',
       };
+    }
+    const isStaffTarget =
+      target.role === 'DOCTOR' ||
+      target.role === 'RECEPTIONIST' ||
+      (target.branch_id != null && Number(target.branch_id) > 0);
+    if (actor.role === 'ADMIN' && isStaffTarget) {
+      const actorBr = Number(actor.branch_id || 0);
+      const targetBr = Number(target.branch_id || 0);
+      if (actorBr > 0 && targetBr > 0 && actorBr !== targetBr) {
+        return {
+          allowed: false,
+          reason: `Cross-branch access denied: Branch Admins can only manage staff in their own assigned branch (#${actorBr}).`,
+        };
+      }
+      if (actor.portal_scope === 'GLOBAL_BRANCH' && target.portal_scope === 'HQ') {
+        return {
+          allowed: false,
+          reason: 'Cross-branch access denied: Branch Admins cannot modify Headquarters staff.',
+        };
+      }
+      if (actor.portal_scope === 'HQ' && target.portal_scope === 'GLOBAL_BRANCH') {
+        return {
+          allowed: false,
+          reason: 'Cross-branch access denied: Headquarters Admin cannot modify other CarePulse branch staff.',
+        };
+      }
+      if (actor.portal_scope === 'GLOBAL_BRANCH' && targetBr === 0) {
+        return {
+          allowed: false,
+          reason: 'Cross-branch access denied: target staff member is not assigned to your branch.',
+        };
+      }
     }
   }
 

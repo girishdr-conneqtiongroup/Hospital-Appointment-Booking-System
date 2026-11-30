@@ -21,6 +21,10 @@ import type {
   SlotTemplate,
 } from '../src/types/opd.ts';
 import {
+  expireOverdueGlobalHoldsInMemory,
+  filterConfirmedActiveGlobalSlots,
+  mergeGlobalSlotsWithSidecar,
+  releaseGlobalSlotCapacityInMemory,
   validateCreateBranchPayload,
   validateCreateCityPayload,
   validateCreateCountryPayload,
@@ -28,8 +32,9 @@ import {
   validateCreateGlobalDoctorPayload,
   validateCreateStatePayload,
 } from '../src/utils/globalBranch.ts';
-import { canAdminMutateBranch } from '../src/utils/rbac.ts';
-import { getIsoDatePart } from '../src/utils/rules.ts';
+import { DEFAULT_HOSPITAL_TIMEZONE, isSlotEndExpired } from '../src/utils/calendar.ts';
+import { canAdminMutateBranch, canBookOnGlobalNetwork } from '../src/utils/rbac.ts';
+import { getIsoDatePart, isAppointmentHoldExpired } from '../src/utils/rules.ts';
 import {
   hashPasswordScrypt,
   readRbacStore,
@@ -51,6 +56,10 @@ export interface GlobalRouteDeps {
   filterConfirmedSlots: (rawSlots: Slot[], templates: SlotTemplate[]) => Slot[];
   recordOpenedSlotKey: (doctorId: number, slotDate: string, startTime: string) => void;
   fetchSlotTemplatesSafe: () => Promise<SlotTemplate[]>;
+  onGlobalAppointmentBooked?: (info: {
+    appointment: GlobalAppointment;
+    consultation_mode: 'ONLINE' | 'FACE_TO_FACE';
+  }) => void;
 }
 
 type AuthedRequest = Request & { authUser: AuthUser };
@@ -142,27 +151,79 @@ export async function fetchGlobalNetworkCatalog(ordsBaseUrl: string): Promise<{
   };
 }
 
+export function expireOverdueGlobalHolds(
+  triggerActor?: Pick<AuthUser, 'user_id' | 'full_name' | 'email' | 'role'> | null,
+): number {
+  const store = readGlobalSidecarStore();
+  const { updated, expiredAppointments, nextStore } = expireOverdueGlobalHoldsInMemory(store);
+  if (!updated) return 0;
+  writeGlobalSidecarStore(nextStore);
+  for (const exp of expiredAppointments) {
+    recordRbacAuditLog({
+      actor_user_id: triggerActor?.user_id ?? null,
+      actor_name: triggerActor?.full_name || 'Hold Expiry Scheduler',
+      actor_email: triggerActor?.email ?? null,
+      actor_role: triggerActor?.role || 'SYSTEM',
+      target_label: exp.appointment_ref,
+      action: 'APPOINTMENT_HOLD_EXPIRED',
+      category: 'APPOINTMENTS',
+      previous_value: 'HELD',
+      new_value: 'CANCELLED (HOLD_EXPIRED)',
+      details: `10-minute unpaid hold expired for ${exp.appointment_ref} (${exp.patient_name || `Patient #${exp.patient_id}`}); slot #${exp.slot_id} released automatically.`,
+      severity: 'info',
+    });
+  }
+  return expiredAppointments.length;
+}
+
+export function releaseGlobalSlotForCancelledAppt(appt: GlobalAppointment): void {
+  const store = readGlobalSidecarStore();
+  const nextSlots = releaseGlobalSlotCapacityInMemory(store.global_slots, appt.slot_id, {
+    slot_id: appt.slot_id,
+    doctor_id: appt.doctor_id,
+    doctor_name: appt.doctor_name,
+    department_id: appt.department_id,
+    department_name: appt.department_name,
+    slot_date: appt.slot_date,
+    start_time: appt.start_time,
+    end_time: appt.end_time,
+    branch_id: appt.branch_id,
+    branch_code: appt.branch_code,
+    branch_name: appt.branch_name,
+    branch_timezone: appt.branch_timezone,
+    currency_code: appt.currency_code,
+    country_code: appt.country_code,
+    country_name: appt.country_name,
+    branch_resolution: appt.branch_resolution,
+    confirmed_by_doctor: 'Y',
+  });
+  writeGlobalSidecarStore({
+    ...store,
+    global_slots: nextSlots,
+  });
+}
+
 export async function fetchGlobalBranchSlotsAndAppointments(
   ordsBaseUrl: string,
   branchId?: number | null,
 ): Promise<{ slots: GlobalSlot[]; appointments: GlobalAppointment[] }> {
+  expireOverdueGlobalHolds();
   const globalBaseUrl = deriveGlobalOrdsBaseUrl(ordsBaseUrl);
   const qs = branchId ? `?branch_id=${branchId}` : '';
-  const [remoteSlots, remoteAppointments] = await Promise.all([
+  const [remoteSlots, remoteGlobalSlots, remoteAppointments] = await Promise.all([
     fetchGlobalItems<GlobalSlot>(globalBaseUrl, `slots${qs}`).catch(() => [] as GlobalSlot[]),
+    fetchGlobalItems<GlobalSlot>(globalBaseUrl, `global-slots${qs}`).catch(() => [] as GlobalSlot[]),
     fetchGlobalItems<GlobalAppointment>(globalBaseUrl, `appointments${qs}`).catch(
       () => [] as GlobalAppointment[],
     ),
   ]);
   const sidecar = readGlobalSidecarStore();
-  const slotMap = new Map<number, GlobalSlot>();
-  for (const s of remoteSlots) {
-    slotMap.set(Number(s.slot_id), s);
-  }
-  for (const s of sidecar.global_slots) {
-    if (branchId && Number(s.branch_id) !== Number(branchId)) continue;
-    slotMap.set(Number(s.slot_id), s);
-  }
+  const mergedSlots = mergeGlobalSlotsWithSidecar(
+    remoteSlots,
+    remoteGlobalSlots,
+    sidecar.global_slots,
+    branchId,
+  );
 
   const apptMap = new Map<number, GlobalAppointment>();
   for (const a of remoteAppointments) {
@@ -174,7 +235,7 @@ export async function fetchGlobalBranchSlotsAndAppointments(
   }
 
   return {
-    slots: Array.from(slotMap.values()),
+    slots: mergedSlots,
     appointments: Array.from(apptMap.values()),
   };
 }
@@ -249,11 +310,23 @@ async function fetchGlobalOrdsJson<T>(
 
 async function fetchGlobalItems<T>(globalBaseUrl: string, endpoint: string): Promise<T[]> {
   const sep = endpoint.includes('?') ? '&' : '?';
-  const data = await fetchGlobalOrdsJson<{ items?: T[] }>(
-    globalBaseUrl,
-    `${endpoint}${sep}limit=500`,
-  );
-  return Array.isArray(data.items) ? data.items : [];
+  const all: T[] = [];
+  let offset = 0;
+  for (let page = 0; page < 10; page += 1) {
+    const pageEndpoint =
+      offset === 0
+        ? `${endpoint}${sep}limit=500`
+        : `${endpoint}${sep}limit=500&offset=${offset}`;
+    const data = await fetchGlobalOrdsJson<{ items?: T[]; hasMore?: boolean }>(
+      globalBaseUrl,
+      pageEndpoint,
+    );
+    const items = Array.isArray(data.items) ? data.items : [];
+    all.push(...items);
+    if (!data.hasMore || items.length === 0) break;
+    offset += items.length;
+  }
+  return all;
 }
 
 function sendErr(res: Response, err: unknown): void {
@@ -1311,35 +1384,69 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
     }
   });
 
-  // Global Slots — STRICTLY CONFIRMED-BY-DOCTOR SLOTS ONLY!
+  // Global Slots — STRICTLY CONFIRMED-BY-DOCTOR, ACTIVE & NON-EXPIRED SLOTS ONLY!
   app.get('/api/global/slots', requireAuth, async (req, res) => {
     try {
       const branchId = req.query.branch_id ? Number(req.query.branch_id) : null;
-      const [{ slots: mergedSlots }, templates] = await Promise.all([
+      const [{ slots: mergedSlots }, templates, branchRow] = await Promise.all([
         fetchGlobalBranchSlotsAndAppointments(ordsBaseUrl, branchId),
         fetchSlotTemplatesSafe(),
+        branchId
+          ? fetchGlobalItems<GlobalBranch>(globalBaseUrl, 'branches')
+              .then((rows) => rows.find((b) => Number(b.branch_id) === branchId) ?? null)
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
 
-      const sidecarIds = new Set(readGlobalSidecarStore().global_slots.map((s) => Number(s.slot_id)));
-      const asSlots: Slot[] = mergedSlots.map((s) => ({
-        slot_id: s.slot_id,
-        doctor_id: s.doctor_id,
-        slot_date: s.slot_date,
-        start_time: s.start_time,
-        end_time: s.end_time,
-        max_patients_per_slot: s.max_patients_per_slot,
-        booked_patients: s.booked_patients,
-        status: s.status,
-        doctor_name: s.doctor_name,
-        department_id: s.department_id,
-        department_name: s.department_name,
-      }));
+      const confirmedSidecarIds = new Set(
+        readGlobalSidecarStore()
+          .global_slots.filter((s) => s.confirmed_by_doctor === 'Y')
+          .map((s) => Number(s.slot_id)),
+      );
+      const asSlots: Slot[] = mergedSlots
+        .filter((s) => s.status === 'AVAILABLE' && Number(s.booked_patients || 0) < Number(s.max_patients_per_slot || 1))
+        .map((s) => ({
+          slot_id: s.slot_id,
+          doctor_id: s.doctor_id,
+          slot_date: s.slot_date,
+          start_time: s.start_time,
+          end_time: s.end_time,
+          max_patients_per_slot: s.max_patients_per_slot,
+          booked_patients: s.booked_patients,
+          status: s.status,
+          confirmed_by_doctor: s.confirmed_by_doctor,
+          doctor_name: s.doctor_name,
+          department_id: s.department_id,
+          department_name: s.department_name,
+        }));
       const confirmedSlotIds = new Set(
-        filterConfirmedSlots(asSlots, templates).map((s) => Number(s.slot_id)),
+        filterConfirmedSlots(asSlots, templates)
+          .filter((s) => s.status === 'AVAILABLE' && Number(s.booked_patients || 0) < Number(s.max_patients_per_slot || 1))
+          .map((s) => Number(s.slot_id)),
       );
-      const confirmedItems = mergedSlots.filter(
-        (s) => confirmedSlotIds.has(Number(s.slot_id)) || sidecarIds.has(Number(s.slot_id)),
-      );
+
+      const annotatedSlots: GlobalSlot[] = mergedSlots.map((s) => {
+        const isConfirmed =
+          s.confirmed_by_doctor !== 'N' &&
+          (confirmedSlotIds.has(Number(s.slot_id)) ||
+            confirmedSidecarIds.has(Number(s.slot_id)) ||
+            s.confirmed_by_doctor === 'Y');
+        return isConfirmed
+          ? {
+              ...s,
+              branch_timezone: s.branch_timezone || branchRow?.timezone_iana || DEFAULT_HOSPITAL_TIMEZONE,
+              confirmed_by_doctor: 'Y' as const,
+            }
+          : {
+              ...s,
+              branch_timezone: s.branch_timezone || branchRow?.timezone_iana || DEFAULT_HOSPITAL_TIMEZONE,
+              confirmed_by_doctor: 'N' as const,
+            };
+      });
+
+      const confirmedItems = filterConfirmedActiveGlobalSlots(annotatedSlots, {
+        branchTimezone: branchRow?.timezone_iana || DEFAULT_HOSPITAL_TIMEZONE,
+      });
       res.json({ status: 'success', items: confirmedItems });
     } catch (err) {
       sendErr(res, err);
@@ -1504,8 +1611,14 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
 
   app.post('/api/global/appointments', requireAuth, async (req, res) => {
     const user = userOf(req);
-    const patientId =
-      user.role === 'PATIENT' ? user.patient_id : Number(req.body?.patient_id);
+    if (!canBookOnGlobalNetwork(user.role)) {
+      res.status(403).json({
+        status: 'error',
+        message: 'Booking on Global CarePulse Network is restricted to Patient accounts.',
+      });
+      return;
+    }
+    const patientId = user.patient_id;
     if (!patientId) {
       res.status(400).json({ status: 'error', message: 'Valid patient_id is required.' });
       return;
@@ -1518,69 +1631,235 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
     }
 
     try {
+      expireOverdueGlobalHolds(user);
+      const consultationMode =
+        String(req.body?.consultation_mode || '').trim().toUpperCase() === 'ONLINE'
+          ? 'ONLINE'
+          : 'FACE_TO_FACE';
       const payload = {
         patient_id: patientId,
         slot_id: slotId,
         branch_id: branchId,
-        booking_source: req.body.booking_source || (user.role === 'PATIENT' ? 'ONLINE' : 'WALK_IN'),
-        consultation_mode: req.body.consultation_mode || 'FACE_TO_FACE',
+        booking_source: req.body.booking_source || 'ONLINE',
+        consultation_mode: consultationMode,
       };
 
       const sidecar = readGlobalSidecarStore();
-      const sidecarSlot = sidecar.global_slots.find((s) => Number(s.slot_id) === slotId);
-      if (sidecarSlot) {
-        if (sidecarSlot.status !== 'AVAILABLE' || Number(sidecarSlot.booked_patients || 0) >= Number(sidecarSlot.max_patients_per_slot || 1)) {
-          res.status(409).json({ status: 'error', message: 'Selected branch slot is already booked.' });
-          return;
-        }
+      const qs = `?branch_id=${branchId}`;
+      const [remoteSlots, remoteGlobalSlots, remoteAppointments, templates, catalog] =
+        await Promise.all([
+          fetchGlobalItems<GlobalSlot>(globalBaseUrl, `slots${qs}`).catch(() => [] as GlobalSlot[]),
+          fetchGlobalItems<GlobalSlot>(globalBaseUrl, `global-slots${qs}`).catch(
+            () => [] as GlobalSlot[],
+          ),
+          fetchGlobalItems<GlobalAppointment>(globalBaseUrl, `appointments${qs}`).catch(
+            () => [] as GlobalAppointment[],
+          ),
+          fetchSlotTemplatesSafe(),
+          fetchGlobalNetworkCatalog(ordsBaseUrl),
+        ]);
+
+      const mergedBranchSlots = mergeGlobalSlotsWithSidecar(
+        remoteSlots,
+        remoteGlobalSlots,
+        sidecar.global_slots,
+        branchId,
+      );
+      const sidecarSlotIdx = sidecar.global_slots.findIndex((s) => Number(s.slot_id) === slotId);
+      const sidecarSlot = sidecarSlotIdx >= 0 ? sidecar.global_slots[sidecarSlotIdx] : undefined;
+      const targetSlot = sidecarSlot || mergedBranchSlots.find((s) => Number(s.slot_id) === slotId);
+      if (!targetSlot) {
+        res.status(404).json({ status: 'error', message: 'Branch slot not found.' });
+        return;
+      }
+
+      const branch = catalog.branches.find((b) => Number(b.branch_id) === branchId);
+      const gdoc = catalog.globalDoctors.find(
+        (d) => Number(d.global_doctor_id) === Number(targetSlot.doctor_id),
+      );
+      const isFromGlobalSlotsTable = remoteGlobalSlots.some((s) => Number(s.slot_id) === slotId);
+      const isConfirmedSlot =
+        targetSlot.confirmed_by_doctor === 'Y' ||
+        isFromGlobalSlotsTable ||
+        (targetSlot.confirmed_by_doctor !== 'N' &&
+          filterConfirmedSlots(
+            [
+              {
+                slot_id: targetSlot.slot_id,
+                doctor_id: targetSlot.doctor_id,
+                slot_date: targetSlot.slot_date,
+                start_time: targetSlot.start_time,
+                end_time: targetSlot.end_time,
+                max_patients_per_slot: targetSlot.max_patients_per_slot,
+                booked_patients: targetSlot.booked_patients,
+                status: targetSlot.status,
+                confirmed_by_doctor: targetSlot.confirmed_by_doctor,
+              },
+            ],
+            templates,
+          ).length > 0);
+
+      if (!isConfirmedSlot) {
+        res.status(400).json({
+          status: 'error',
+          message: 'Only active, doctor-confirmed slots can be booked.',
+        });
+        return;
+      }
+
+      const effectiveTz = targetSlot.branch_timezone || branch?.timezone_iana || DEFAULT_HOSPITAL_TIMEZONE;
+      if (
+        isSlotEndExpired(
+          targetSlot.slot_date,
+          targetSlot.start_time,
+          targetSlot.end_time,
+          new Date(),
+          effectiveTz,
+        )
+      ) {
+        res.status(400).json({
+          status: 'error',
+          message: 'Selected branch slot has already elapsed.',
+        });
+        return;
+      }
+
+      if (
+        targetSlot.status !== 'AVAILABLE' ||
+        Number(targetSlot.booked_patients || 0) >= Number(targetSlot.max_patients_per_slot || 1)
+      ) {
+        res.status(409).json({ status: 'error', message: 'Selected branch slot is already booked.' });
+        return;
+      }
+
+      const allBranchAppts = [...remoteAppointments, ...sidecar.global_appointments];
+      const duplicateSameSlot = allBranchAppts.some(
+        (a) =>
+          Number(a.patient_id) === Number(patientId) &&
+          Number(a.slot_id) === slotId &&
+          a.status !== 'CANCELLED',
+      );
+      if (duplicateSameSlot) {
+        res.status(409).json({
+          status: 'error',
+          message: 'You already have an appointment booked for this slot.',
+        });
+        return;
+      }
+      const targetDateIso = getIsoDatePart(targetSlot.slot_date);
+      const duplicateSameTime = allBranchAppts.some(
+        (a) =>
+          Number(a.patient_id) === Number(patientId) &&
+          ['HELD', 'CONFIRMED'].includes(a.status) &&
+          getIsoDatePart(a.slot_date) === targetDateIso &&
+          String(a.start_time || '') === String(targetSlot.start_time || ''),
+      );
+      if (duplicateSameTime) {
+        res.status(409).json({
+          status: 'error',
+          message: 'You already have another active appointment scheduled at this date and time.',
+        });
+        return;
+      }
+
+      const useSidecarBooking =
+        Boolean(sidecarSlot) ||
+        isFromGlobalSlotsTable ||
+        Number(targetSlot.doctor_id) >= 2001 ||
+        slotId >= 90000 ||
+        (branch ? branch.is_headquarters !== 'Y' : false);
+
+      if (useSidecarBooking) {
         const nextApptId =
-          sidecar.global_appointments.reduce((m, a) => Math.max(m, Number(a.appointment_id || 95000)), 95000) + 1;
-        const catalog = await fetchGlobalNetworkCatalog(ordsBaseUrl);
-        const branch = catalog.branches.find((b) => Number(b.branch_id) === branchId);
-        const apptRef = `GBR-${branch?.branch_code || branchId}-${nextApptId}`;
+          Math.max(
+            95000,
+            sidecar.global_appointments.reduce((m, a) => Math.max(m, Number(a.appointment_id || 95000)), 95000),
+            remoteAppointments.reduce((m, a) => Math.max(m, Number(a.appointment_id || 0)), 0),
+          ) + 1;
+        const apptRef = `GBR-${branch?.branch_code || targetSlot.branch_code || branchId}-${nextApptId}`;
+        const holdExpiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
         const createdAppt: GlobalAppointment = {
           appointment_id: nextApptId,
           appointment_ref: apptRef,
           branch_id: branchId,
-          branch_code: branch?.branch_code || sidecarSlot.branch_code,
-          branch_name: branch?.branch_name || sidecarSlot.branch_name,
-          branch_timezone: branch?.timezone_iana || sidecarSlot.branch_timezone || 'UTC',
-          currency_code: branch?.currency_code || sidecarSlot.currency_code || 'USD',
-          country_code: branch?.country_code || sidecarSlot.country_code || 'INTL',
-          country_name: branch?.country_name || sidecarSlot.country_name || 'Global',
+          branch_code: branch?.branch_code || targetSlot.branch_code,
+          branch_name: branch?.branch_name || targetSlot.branch_name,
+          branch_timezone: effectiveTz,
+          currency_code: branch?.currency_code || targetSlot.currency_code || gdoc?.currency_code || 'INR',
+          country_code: branch?.country_code || targetSlot.country_code || 'IN',
+          country_name: branch?.country_name || targetSlot.country_name || 'India',
           branch_resolution: 'LINKED',
           patient_id: patientId,
           patient_name: user.role === 'PATIENT' ? user.full_name : `Patient #${patientId}`,
           slot_id: slotId,
           status: 'HELD',
-          hold_expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+          hold_expires_at: holdExpiresAt,
           created_on: new Date().toISOString(),
           booking_source: payload.booking_source,
-          consultation_mode: payload.consultation_mode,
-          slot_date: sidecarSlot.slot_date,
-          start_time: sidecarSlot.start_time,
-          end_time: sidecarSlot.end_time,
-          doctor_id: sidecarSlot.doctor_id,
-          doctor_name: sidecarSlot.doctor_name,
-          department_id: sidecarSlot.department_id,
-          department_name: sidecarSlot.department_name,
+          consultation_mode: consultationMode,
+          slot_date: targetSlot.slot_date,
+          start_time: targetSlot.start_time,
+          end_time: targetSlot.end_time,
+          doctor_id: targetSlot.doctor_id,
+          doctor_name:
+            targetSlot.doctor_name ||
+            (gdoc ? `Dr. ${gdoc.first_name} ${gdoc.last_name}` : `Doctor #${targetSlot.doctor_id}`),
+          department_id: targetSlot.department_id,
+          department_name: targetSlot.department_name || gdoc?.department_name || 'OPD',
         };
-        sidecarSlot.booked_patients = Number(sidecarSlot.booked_patients || 0) + 1;
-        if (sidecarSlot.booked_patients >= Number(sidecarSlot.max_patients_per_slot || 1)) {
-          sidecarSlot.status = 'SOLD_OUT';
+
+        const nextBooked = Number(targetSlot.booked_patients || 0) + 1;
+        const maxCap = Math.max(1, Number(targetSlot.max_patients_per_slot || 1));
+        const updatedSlot: GlobalSlot & { confirmed_by_doctor?: 'Y' | 'N' } = {
+          ...targetSlot,
+          branch_timezone: effectiveTz,
+          booked_patients: nextBooked,
+          status: nextBooked >= maxCap ? 'SOLD_OUT' : 'AVAILABLE',
+          confirmed_by_doctor: 'Y',
+        };
+        if (sidecarSlotIdx >= 0) {
+          sidecar.global_slots[sidecarSlotIdx] = updatedSlot;
+        } else {
+          sidecar.global_slots.push(updatedSlot);
         }
         sidecar.global_appointments.push(createdAppt);
         writeGlobalSidecarStore(sidecar);
+
+        deps.onGlobalAppointmentBooked?.({
+          appointment: createdAppt,
+          consultation_mode: consultationMode,
+        });
+
+        recordRbacAuditLog({
+          actor_user_id: user.user_id,
+          actor_name: user.full_name,
+          actor_email: user.email,
+          actor_role: user.role,
+          target_label: apptRef,
+          action: 'APPOINTMENT_BOOKED',
+          category: 'APPOINTMENTS',
+          new_value: `HELD (${consultationMode})`,
+          details: `${user.full_name} (${user.role}) held global appointment ${apptRef} with ${createdAppt.doctor_name} at ${createdAppt.branch_name} (${targetDateIso} ${createdAppt.start_time}-${createdAppt.end_time}).`,
+          severity: 'info',
+        });
+
         res.status(201).json({
           status: 'success',
           appointment_id: nextApptId,
           appointment_ref: apptRef,
+          appointment_status: 'HELD',
+          hold_expires_at: holdExpiresAt,
+          consultation_mode: consultationMode,
           appointment: createdAppt,
         });
         return;
       }
 
-      const result = await fetchGlobalOrdsJson(globalBaseUrl, 'appointments', {
+      const result = await fetchGlobalOrdsJson<{
+        appointment_id?: number;
+        appointment_ref?: string;
+        hold_expires_at?: string | null;
+      }>(globalBaseUrl, 'appointments', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
@@ -1602,11 +1881,51 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
   });
 
   app.post('/api/global/payments', requireAuth, async (req, res) => {
+    const user = userOf(req);
     try {
+      expireOverdueGlobalHolds(user);
       const apptId = Number(req.body?.appointment_id || 0);
       const sidecar = readGlobalSidecarStore();
       const sidecarAppt = sidecar.global_appointments.find((a) => Number(a.appointment_id) === apptId);
       if (sidecarAppt) {
+        if (user.role === 'PATIENT' && Number(sidecarAppt.patient_id) !== Number(user.patient_id)) {
+          res.status(403).json({
+            status: 'error',
+            message: 'Patients can only pay for their own appointments.',
+          });
+          return;
+        }
+        if (
+          (sidecarAppt.status === 'CANCELLED' && sidecarAppt.hold_expires_at === null) ||
+          isAppointmentHoldExpired(sidecarAppt)
+        ) {
+          res.status(409).json({
+            status: 'error',
+            code: 'HOLD_EXPIRED',
+            message:
+              'This 10-minute booking hold has expired and the slot has been released. Please book a new slot.',
+          });
+          return;
+        }
+        if (['CANCELLED', 'COMPLETED', 'NO_SHOW'].includes(sidecarAppt.status)) {
+          res.status(400).json({
+            status: 'error',
+            message: `Cannot record payment for an appointment with status ${sidecarAppt.status}.`,
+          });
+          return;
+        }
+        if (
+          sidecarAppt.status === 'CONFIRMED' ||
+          sidecar.global_payments.some(
+            (p) => Number(p.appointment_id) === apptId && p.status === 'SUCCESS',
+          )
+        ) {
+          res.status(409).json({
+            status: 'error',
+            message: `Payment has already been recorded for ${sidecarAppt.appointment_ref}.`,
+          });
+          return;
+        }
         const nextPayId =
           sidecar.global_payments.reduce((m, p) => Math.max(m, Number(p.payment_id || 98000)), 98000) + 1;
         const payRef = `GPAY-${Date.now()}`;
@@ -1622,7 +1941,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
           country_code: sidecarAppt.country_code || 'INTL',
           payment_ref: payRef,
           base_inr_amount: inrAmount,
-          local_currency: String(req.body?.currency_code || sidecarAppt.currency_code || 'USD'),
+          local_currency: String(req.body?.currency_code || sidecarAppt.currency_code || 'INR'),
           local_amount: localAmount,
           fx_rate_to_inr: Number(req.body?.fx_rate_to_inr || 1),
           payment_method: String(req.body?.payment_method || 'CARD').toUpperCase(),
