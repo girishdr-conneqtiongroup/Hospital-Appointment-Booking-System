@@ -128,6 +128,29 @@ export function setStoredSessionToken(token: string | null): void {
   }
 }
 
+export function recordServedByResponse(
+  response: Response,
+  requestedMode: BackendMode,
+  method: string,
+  url: string,
+): void {
+  const rawServedBy = (response.headers.get('X-Served-By') || '').trim().toUpperCase();
+  if (rawServedBy === 'OIC' || rawServedBy === 'ORDS') {
+    const telemetry: ServedByTelemetry = {
+      servedBy: rawServedBy,
+      integrationName: response.headers.get('X-OIC-Integration') || null,
+      requestedMode,
+      method,
+      url,
+      at: new Date().toISOString(),
+    };
+    lastServedByTelemetry = telemetry;
+    for (const listener of telemetryListeners) {
+      listener(telemetry);
+    }
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const token = getStoredSessionToken();
   const requestedMode = getSelectedBackendMode();
@@ -146,21 +169,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     headers,
   });
 
-  const rawServedBy = (response.headers.get('X-Served-By') || '').trim().toUpperCase();
-  if (rawServedBy === 'OIC' || rawServedBy === 'ORDS') {
-    const telemetry: ServedByTelemetry = {
-      servedBy: rawServedBy,
-      integrationName: response.headers.get('X-OIC-Integration') || null,
-      requestedMode,
-      method,
-      url,
-      at: new Date().toISOString(),
-    };
-    lastServedByTelemetry = telemetry;
-    for (const listener of telemetryListeners) {
-      listener(telemetry);
-    }
-  }
+  recordServedByResponse(response, requestedMode, method, url);
 
   const text = await response.text();
   let parsed: unknown = {};

@@ -55,6 +55,7 @@ import {
   upsertBranchAdmin,
   writeGlobalSidecarStore,
 } from './globalSidecarStore.ts';
+import { sanitizeEnvValue } from '../src/utils/backendRouter.ts';
 
 export interface GlobalRouteDeps {
   requireAuth: (req: Request, res: Response, next: NextFunction) => void;
@@ -62,6 +63,7 @@ export interface GlobalRouteDeps {
   filterConfirmedSlots: (rawSlots: Slot[], templates: SlotTemplate[]) => Slot[];
   recordOpenedSlotKey: (doctorId: number, slotDate: string, startTime: string) => void;
   fetchSlotTemplatesSafe: () => Promise<SlotTemplate[]>;
+  fetchGlobalUpstreamJson?: <T>(endpoint: string, init?: RequestInit) => Promise<T>;
   onGlobalAppointmentBooked?: (info: {
     appointment: GlobalAppointment;
     consultation_mode: 'ONLINE' | 'FACE_TO_FACE';
@@ -71,7 +73,7 @@ export interface GlobalRouteDeps {
 type AuthedRequest = Request & { authUser: AuthUser };
 
 export function deriveGlobalOrdsBaseUrl(ordsBaseUrl: string): string {
-  const custom = (process.env.GLOBAL_ORDS_BASE_URL || '').trim().replace(/\/+$/, '');
+  const custom = sanitizeEnvValue(process.env.GLOBAL_ORDS_BASE_URL).replace(/\/+$/, '');
   if (custom) return custom;
   if (/\/girish_opd_api\/v1$/i.test(ordsBaseUrl)) {
     return ordsBaseUrl.replace(/\/girish_opd_api\/v1$/i, '/girish_global_api/v1');
@@ -424,6 +426,13 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
   const { requireAuth, ordsBaseUrl, filterConfirmedSlots, recordOpenedSlotKey, fetchSlotTemplatesSafe } = deps;
   const globalBaseUrl = deriveGlobalOrdsBaseUrl(ordsBaseUrl);
   const userOf = (req: Request) => (req as AuthedRequest).authUser;
+  const callGlobalUpstream = <T>(endpoint: string, init?: RequestInit): Promise<T> => {
+    const method = String(init?.method || 'GET').trim().toUpperCase();
+    if (deps.fetchGlobalUpstreamJson && method !== 'GET' && method !== 'HEAD') {
+      return deps.fetchGlobalUpstreamJson<T>(endpoint, init);
+    }
+    return fetchGlobalOrdsJson<T>(globalBaseUrl, endpoint, init);
+  };
 
   // Public non-PII catalog for RoleSelector landing showcase
   app.get('/api/global/public-overview', async (_req, res) => {
@@ -508,8 +517,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         default_timezone: String(req.body.default_timezone || 'UTC').trim(),
         fx_rate_to_inr: Number(req.body.fx_rate_to_inr || 1),
       };
-      const result = await fetchGlobalOrdsJson<{ status: string; country_id?: number }>(
-        globalBaseUrl,
+      const result = await callGlobalUpstream<{ status: string; country_id?: number }>(
         'countries',
         { method: 'POST', body: JSON.stringify(payload) },
       );
@@ -526,6 +534,69 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         severity: 'info',
       });
       res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.put('/api/global/countries/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin can update countries.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid country ID.' });
+      return;
+    }
+    try {
+      const payload = {
+        ...(req.body?.country_name != null ? { country_name: String(req.body.country_name).trim() } : {}),
+        ...(req.body?.currency_code != null
+          ? { currency_code: String(req.body.currency_code).trim().toUpperCase() }
+          : {}),
+        ...(req.body?.currency_symbol != null
+          ? { currency_symbol: String(req.body.currency_symbol).trim() }
+          : {}),
+        ...(req.body?.phone_dial_code != null
+          ? { phone_dial_code: String(req.body.phone_dial_code).trim() }
+          : {}),
+        ...(req.body?.default_timezone != null
+          ? { default_timezone: String(req.body.default_timezone).trim() }
+          : {}),
+        ...(req.body?.fx_rate_to_inr !== undefined && req.body?.fx_rate_to_inr !== ''
+          ? { fx_rate_to_inr: Number(req.body.fx_rate_to_inr) }
+          : {}),
+        actor_role: user.role,
+      };
+      const result = await callGlobalUpstream<{ status: string; country_id?: number }>(
+        `countries/${id}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+      );
+      res.json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.delete('/api/global/countries/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin can deactivate countries.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid country ID.' });
+      return;
+    }
+    try {
+      const result = await callGlobalUpstream<{ status: string; country_id?: number }>(
+        `countries/${id}`,
+        { method: 'DELETE', body: JSON.stringify({ actor_role: user.role }) },
+      );
+      res.json(result);
     } catch (err) {
       sendErr(res, err);
     }
@@ -557,8 +628,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         state_code: String(req.body.state_code).trim().toUpperCase(),
         state_name: String(req.body.state_name).trim(),
       };
-      const result = await fetchGlobalOrdsJson<{ status: string; state_id?: number }>(
-        globalBaseUrl,
+      const result = await callGlobalUpstream<{ status: string; state_id?: number }>(
         'states',
         { method: 'POST', body: JSON.stringify(payload) },
       );
@@ -574,6 +644,55 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         severity: 'info',
       });
       res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.put('/api/global/states/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin can update states or regions.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid state ID.' });
+      return;
+    }
+    try {
+      const stateName = String(req.body?.state_name || '').trim();
+      if (!stateName) {
+        res.status(400).json({ status: 'error', message: 'State name is required.' });
+        return;
+      }
+      const result = await callGlobalUpstream<{ status: string; state_id?: number }>(
+        `states/${id}`,
+        { method: 'PUT', body: JSON.stringify({ state_name: stateName, actor_role: user.role }) },
+      );
+      res.json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.delete('/api/global/states/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin can deactivate states or regions.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid state ID.' });
+      return;
+    }
+    try {
+      const result = await callGlobalUpstream<{ status: string; state_id?: number }>(
+        `states/${id}`,
+        { method: 'DELETE', body: JSON.stringify({ actor_role: user.role }) },
+      );
+      res.json(result);
     } catch (err) {
       sendErr(res, err);
     }
@@ -607,8 +726,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         city_name: String(req.body.city_name).trim(),
         timezone_iana: String(req.body.timezone_iana || 'UTC').trim(),
       };
-      const result = await fetchGlobalOrdsJson<{ status: string; city_id?: number }>(
-        globalBaseUrl,
+      const result = await callGlobalUpstream<{ status: string; city_id?: number }>(
         'cities',
         { method: 'POST', body: JSON.stringify(payload) },
       );
@@ -629,7 +747,58 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
     }
   });
 
-  // Branches (SUPER_ADMIN only for creation)
+  app.put('/api/global/cities/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin can update cities.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid city ID.' });
+      return;
+    }
+    try {
+      const payload = {
+        ...(req.body?.city_name != null ? { city_name: String(req.body.city_name).trim() } : {}),
+        ...(req.body?.timezone_iana != null
+          ? { timezone_iana: String(req.body.timezone_iana).trim() }
+          : {}),
+        actor_role: user.role,
+      };
+      const result = await callGlobalUpstream<{ status: string; city_id?: number }>(
+        `cities/${id}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+      );
+      res.json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.delete('/api/global/cities/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin can deactivate cities.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid city ID.' });
+      return;
+    }
+    try {
+      const result = await callGlobalUpstream<{ status: string; city_id?: number }>(
+        `cities/${id}`,
+        { method: 'DELETE', body: JSON.stringify({ actor_role: user.role }) },
+      );
+      res.json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  // Branches (SUPER_ADMIN only for mutations)
   app.get('/api/global/branches', requireAuth, async (_req, res) => {
     try {
       res.json({ status: 'success', items: await fetchGlobalItems<GlobalBranch>(globalBaseUrl, 'branches') });
@@ -668,8 +837,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         emergency_24x7: req.body.emergency_24x7 === 'Y' ? 'Y' : 'N',
         telehealth_enabled: req.body.telehealth_enabled === 'N' ? 'N' : 'Y',
       };
-      const result = await fetchGlobalOrdsJson<{ status: string; branch_id?: number }>(
-        globalBaseUrl,
+      const result = await callGlobalUpstream<{ status: string; branch_id?: number }>(
         'branches',
         { method: 'POST', body: JSON.stringify(payload) },
       );
@@ -686,6 +854,77 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         severity: 'info',
       });
       res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.put('/api/global/branches/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin can update hospital branches.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid branch ID.' });
+      return;
+    }
+    try {
+      const payload = {
+        ...(req.body?.branch_name != null ? { branch_name: String(req.body.branch_name).trim() } : {}),
+        ...(req.body?.state_id ? { state_id: Number(req.body.state_id) } : {}),
+        ...(req.body?.city_id ? { city_id: Number(req.body.city_id) } : {}),
+        ...(req.body?.city != null ? { city: String(req.body.city).trim() } : {}),
+        ...(req.body?.address_line != null ? { address_line: String(req.body.address_line).trim() } : {}),
+        ...(req.body?.postal_code != null ? { postal_code: String(req.body.postal_code).trim() } : {}),
+        ...(req.body?.phone != null ? { phone: String(req.body.phone).trim() } : {}),
+        ...(req.body?.email != null ? { email: String(req.body.email).trim() } : {}),
+        ...(req.body?.timezone_iana != null ? { timezone_iana: String(req.body.timezone_iana).trim() } : {}),
+        ...(req.body?.currency_code != null
+          ? { currency_code: String(req.body.currency_code).trim().toUpperCase() }
+          : {}),
+        ...(req.body?.branch_tier != null
+          ? { branch_tier: String(req.body.branch_tier).trim().toUpperCase() }
+          : {}),
+        ...(req.body?.bed_capacity !== undefined && req.body?.bed_capacity !== ''
+          ? { bed_capacity: Number(req.body.bed_capacity) }
+          : {}),
+        ...(req.body?.emergency_24x7 != null
+          ? { emergency_24x7: req.body.emergency_24x7 === 'Y' ? 'Y' : 'N' }
+          : {}),
+        ...(req.body?.telehealth_enabled != null
+          ? { telehealth_enabled: req.body.telehealth_enabled === 'N' ? 'N' : 'Y' }
+          : {}),
+        actor_role: user.role,
+      };
+      const result = await callGlobalUpstream<{ status: string; branch_id?: number }>(
+        `branches/${id}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+      );
+      res.json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.delete('/api/global/branches/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin can deactivate hospital branches.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid branch ID.' });
+      return;
+    }
+    try {
+      const result = await callGlobalUpstream<{ status: string; branch_id?: number }>(
+        `branches/${id}?actor_role=${encodeURIComponent(user.role)}`,
+        { method: 'DELETE', body: JSON.stringify({ actor_role: user.role }) },
+      );
+      res.json(result);
     } catch (err) {
       sendErr(res, err);
     }
@@ -739,8 +978,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
       const branch = branches.find((b) => Number(b.branch_id) === branchId);
       const username = portalEmail.split('@')[0].replace(/[^a-z0-9._-]/g, '.');
 
-      const remoteRes = await fetchGlobalOrdsJson<{ status?: string; branch_admin_id?: number }>(
-        globalBaseUrl,
+      const remoteRes = await callGlobalUpstream<{ status?: string; branch_admin_id?: number }>(
         'branch-admins',
         {
           method: 'POST',
@@ -852,7 +1090,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         ? (String(req.body.portal_status).trim().toUpperCase() as 'ACTIVE' | 'INACTIVE' | 'SUSPENDED')
         : existing.portal_status || 'ACTIVE';
 
-      await fetchGlobalOrdsJson(globalBaseUrl, `branch-admins/${adminId}`, {
+      await callGlobalUpstream(`branch-admins/${adminId}`, {
         method: 'PUT',
         body: JSON.stringify({
           branch_id: nextBranchId,
@@ -938,7 +1176,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         res.status(404).json({ status: 'error', message: 'Branch Administrator not found.' });
         return;
       }
-      await fetchGlobalOrdsJson(globalBaseUrl, `branch-admins/${adminId}`, {
+      await callGlobalUpstream(`branch-admins/${adminId}`, {
         method: 'DELETE',
         body: JSON.stringify(actorGovernanceMeta(user)),
       }).catch(() => null);
@@ -1010,8 +1248,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
             ? Number(req.body.local_consultation_fee)
             : null,
       };
-      const result = await fetchGlobalOrdsJson<{ status: string; global_dept_id?: number }>(
-        globalBaseUrl,
+      const result = await callGlobalUpstream<{ status: string; global_dept_id?: number }>(
         'global-departments',
         { method: 'POST', body: JSON.stringify({ ...payload, ...actorGovernanceMeta(user) }) },
       ).catch(async () => {
@@ -1081,7 +1318,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
             : existing.local_consultation_fee ?? null,
         is_specialized: req.body?.is_specialized === 'N' ? ('N' as const) : ('Y' as const),
       };
-      await fetchGlobalOrdsJson(globalBaseUrl, `global-departments/${deptId}`, {
+      await callGlobalUpstream(`global-departments/${deptId}`, {
         method: 'PUT',
         body: JSON.stringify({ ...patch, branch_id: existing.branch_id, ...actorGovernanceMeta(user) }),
       }).catch(() => null);
@@ -1112,7 +1349,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
       if (!assertBranchMutationAccess(res, user, existing.branch_id, `Department ${existing.department_name}`)) {
         return;
       }
-      await fetchGlobalOrdsJson(globalBaseUrl, `global-departments/${deptId}`, {
+      await callGlobalUpstream(`global-departments/${deptId}`, {
         method: 'DELETE',
         body: JSON.stringify({ branch_id: existing.branch_id, ...actorGovernanceMeta(user) }),
       }).catch(() => null);
@@ -1177,8 +1414,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         return;
       }
 
-      const remoteRes = await fetchGlobalOrdsJson<{ status?: string; global_ctype_id?: number }>(
-        globalBaseUrl,
+      const remoteRes = await callGlobalUpstream<{ status?: string; global_ctype_id?: number }>(
         'global-consultation-types',
         {
           method: 'POST',
@@ -1293,7 +1529,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         ...existing,
         ...patch,
       };
-      await fetchGlobalOrdsJson(globalBaseUrl, `global-consultation-types/${id}`, {
+      await callGlobalUpstream(`global-consultation-types/${id}`, {
         method: 'PUT',
         body: JSON.stringify({ ...updated, ...actorGovernanceMeta(user) }),
       }).catch(() => null);
@@ -1331,7 +1567,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
       if (!assertBranchMutationAccess(res, user, existing.branch_id, `Consultation Type ${existing.consultation_type_name}`)) {
         return;
       }
-      await fetchGlobalOrdsJson(globalBaseUrl, `global-consultation-types/${id}`, {
+      await callGlobalUpstream(`global-consultation-types/${id}`, {
         method: 'DELETE',
         body: JSON.stringify({ branch_id: existing.branch_id, ...actorGovernanceMeta(user) }),
       }).catch(() => null);
@@ -1421,8 +1657,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         tele_consult_flag: req.body.tele_consult_flag === 'N' ? ('N' as const) : ('Y' as const),
         employment_type: String(req.body.employment_type || 'FULL_TIME').trim().toUpperCase(),
       };
-      const result = await fetchGlobalOrdsJson<{ status: string; global_doctor_id?: number }>(
-        globalBaseUrl,
+      const result = await callGlobalUpstream<{ status: string; global_doctor_id?: number }>(
         'global-doctors',
         { method: 'POST', body: JSON.stringify({ ...payload, ...actorGovernanceMeta(user) }) },
       ).catch(() => {
@@ -1573,7 +1808,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         tele_consult_flag: req.body?.tele_consult_flag === 'N' ? ('N' as const) : ('Y' as const),
         employment_type: req.body?.employment_type === 'PART_TIME' ? ('PART_TIME' as const) : ('FULL_TIME' as const),
       };
-      await fetchGlobalOrdsJson(globalBaseUrl, `global-doctors/${docId}`, {
+      await callGlobalUpstream(`global-doctors/${docId}`, {
         method: 'PUT',
         body: JSON.stringify({ ...patch, branch_id: existing.branch_id, ...actorGovernanceMeta(user) }),
       }).catch(() => null);
@@ -1603,7 +1838,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
       if (!assertBranchMutationAccess(res, user, existing.branch_id, `Dr. ${existing.first_name} ${existing.last_name}`)) {
         return;
       }
-      await fetchGlobalOrdsJson(globalBaseUrl, `global-doctors/${docId}`, {
+      await callGlobalUpstream(`global-doctors/${docId}`, {
         method: 'DELETE',
         body: JSON.stringify({ branch_id: existing.branch_id, ...actorGovernanceMeta(user) }),
       }).catch(() => null);
@@ -1613,6 +1848,100 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
       }
       writeGlobalSidecarStore(sidecar);
       res.json({ status: 'success', message: `Deactivated Dr. ${existing.first_name} ${existing.last_name}.` });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  // Global Doctor Portal Credentials (HOSPITAL_GLOBAL_CATALOG_API)
+  app.get('/api/global/doctor-credentials', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin or Branch Admin can view doctor credentials.' });
+      return;
+    }
+    try {
+      const raw = await fetchGlobalItems<Record<string, unknown>>(globalBaseUrl, 'doctor-credentials').catch(
+        () => [] as Array<Record<string, unknown>>,
+      );
+      const items =
+        user.role === 'ADMIN' && user.branch_id
+          ? raw.filter((item) => Number(item.branch_id) === Number(user.branch_id))
+          : raw;
+      res.json({ status: 'success', items });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.post('/api/global/doctor-credentials', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin or Branch Admin can provision doctor credentials.' });
+      return;
+    }
+    const globalDoctorId = Number(req.body?.global_doctor_id || 0);
+    const portalEmail = String(req.body?.portal_email || '').trim().toLowerCase();
+    if (!globalDoctorId || !portalEmail.includes('@')) {
+      res.status(400).json({ status: 'error', message: 'global_doctor_id and a valid portal_email are required.' });
+      return;
+    }
+    try {
+      const docs = await fetchGlobalBranchDoctors(ordsBaseUrl);
+      const existing = docs.find((d) => Number(d.global_doctor_id) === globalDoctorId);
+      if (!existing) {
+        res.status(404).json({ status: 'error', message: 'Global doctor not found.' });
+        return;
+      }
+      if (!assertBranchMutationAccess(res, user, existing.branch_id, `Doctor Credentials (#${globalDoctorId})`)) {
+        return;
+      }
+      const result = await callGlobalUpstream<Record<string, unknown>>('doctor-credentials', {
+        method: 'POST',
+        body: JSON.stringify({
+          global_doctor_id: globalDoctorId,
+          portal_email: portalEmail,
+          ...(req.body?.username ? { username: String(req.body.username).trim() } : {}),
+          portal_status: String(req.body?.portal_status || 'ACTIVE').trim().toUpperCase(),
+          ...actorGovernanceMeta(user),
+        }),
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.put('/api/global/doctor-credentials/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin or Branch Admin can update doctor credentials.' });
+      return;
+    }
+    const credId = Number(req.params.id);
+    if (!credId || Number.isNaN(credId)) {
+      res.status(400).json({ status: 'error', message: 'Invalid credential ID.' });
+      return;
+    }
+    try {
+      if (user.role === 'ADMIN') {
+        const creds = await fetchGlobalItems<Record<string, unknown>>(globalBaseUrl, 'doctor-credentials').catch(() => []);
+        const match = creds.find((c) => Number(c.cred_id) === credId);
+        const targetBranchId = Number(match?.branch_id ?? req.body?.branch_id ?? user.branch_id ?? 0);
+        if (!assertBranchMutationAccess(res, user, targetBranchId, `Doctor Credential #${credId}`)) {
+          return;
+        }
+      }
+      const result = await callGlobalUpstream<Record<string, unknown>>(`doctor-credentials/${credId}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...(req.body?.portal_email != null ? { portal_email: String(req.body.portal_email).trim().toLowerCase() } : {}),
+          ...(req.body?.username != null ? { username: String(req.body.username).trim() } : {}),
+          ...(req.body?.portal_status != null ? { portal_status: String(req.body.portal_status).trim().toUpperCase() } : {}),
+          ...actorGovernanceMeta(user),
+        }),
+      });
+      res.json(result);
     } catch (err) {
       sendErr(res, err);
     }
@@ -1629,11 +1958,70 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
       return;
     }
     try {
-      const result = await fetchGlobalOrdsJson(globalBaseUrl, 'branch-departments', {
+      const result = await callGlobalUpstream('branch-departments', {
         method: 'POST',
         body: JSON.stringify({ ...req.body, ...actorGovernanceMeta(user) }),
       });
       res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.put('/api/global/branch-departments/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Insufficient privileges.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid branch_dept_id.' });
+      return;
+    }
+    try {
+      if (user.role === 'ADMIN') {
+        const mappings = await fetchGlobalItems<LegacyBranchDepartment>(globalBaseUrl, 'branch-departments').catch(() => []);
+        const existing = mappings.find((m) => Number(m.branch_dept_id) === id);
+        const targetBranchId = Number(existing?.branch_id ?? req.body?.branch_id ?? 0);
+        if (!assertBranchMutationAccess(res, user, targetBranchId, 'Branch Department Mapping')) {
+          return;
+        }
+      }
+      const result = await callGlobalUpstream(`branch-departments/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...req.body, ...actorGovernanceMeta(user) }),
+      });
+      res.json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.delete('/api/global/branch-departments/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Insufficient privileges.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid branch_dept_id.' });
+      return;
+    }
+    try {
+      if (user.role === 'ADMIN') {
+        const mappings = await fetchGlobalItems<LegacyBranchDepartment>(globalBaseUrl, 'branch-departments').catch(() => []);
+        const existing = mappings.find((m) => Number(m.branch_dept_id) === id);
+        if (!assertBranchMutationAccess(res, user, Number(existing?.branch_id ?? 0), 'Branch Department Mapping')) {
+          return;
+        }
+      }
+      const result = await callGlobalUpstream(`branch-departments/${id}`, {
+        method: 'DELETE',
+        body: JSON.stringify(actorGovernanceMeta(user)),
+      });
+      res.json(result);
     } catch (err) {
       sendErr(res, err);
     }
@@ -1649,11 +2037,70 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
       return;
     }
     try {
-      const result = await fetchGlobalOrdsJson(globalBaseUrl, 'doctor-branches', {
+      const result = await callGlobalUpstream('doctor-branches', {
         method: 'POST',
         body: JSON.stringify({ ...req.body, ...actorGovernanceMeta(user) }),
       });
       res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.put('/api/global/doctor-branches/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Insufficient privileges.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid doc_branch_id.' });
+      return;
+    }
+    try {
+      if (user.role === 'ADMIN') {
+        const mappings = await fetchGlobalItems<LegacyDoctorBranch>(globalBaseUrl, 'doctor-branches').catch(() => []);
+        const existing = mappings.find((m) => Number(m.doc_branch_id) === id);
+        const targetBranchId = Number(existing?.branch_id ?? req.body?.branch_id ?? 0);
+        if (!assertBranchMutationAccess(res, user, targetBranchId, 'Branch Doctor Assignment')) {
+          return;
+        }
+      }
+      const result = await callGlobalUpstream(`doctor-branches/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...req.body, ...actorGovernanceMeta(user) }),
+      });
+      res.json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.delete('/api/global/doctor-branches/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Insufficient privileges.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!id || Number.isNaN(id)) {
+      res.status(400).json({ status: 'error', message: 'Invalid doc_branch_id.' });
+      return;
+    }
+    try {
+      if (user.role === 'ADMIN') {
+        const mappings = await fetchGlobalItems<LegacyDoctorBranch>(globalBaseUrl, 'doctor-branches').catch(() => []);
+        const existing = mappings.find((m) => Number(m.doc_branch_id) === id);
+        if (!assertBranchMutationAccess(res, user, Number(existing?.branch_id ?? 0), 'Branch Doctor Assignment')) {
+          return;
+        }
+      }
+      const result = await callGlobalUpstream(`doctor-branches/${id}`, {
+        method: 'DELETE',
+        body: JSON.stringify(actorGovernanceMeta(user)),
+      });
+      res.json(result);
     } catch (err) {
       sendErr(res, err);
     }
@@ -1790,16 +2237,16 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         }
       }
 
-      // Try ORDS global-slots / slots best-effort; record locally in globalSidecarStore so unscripted ORDS environments work too
+      // Try OIC/ORDS global-slots / slots; record locally in globalSidecarStore so unscripted environments work too
       let createdSlotId = 0;
-      const remoteRes = await fetchGlobalOrdsJson<{ slot_id?: number; id?: number }>(
-        globalBaseUrl,
+      const remoteRes = await callGlobalUpstream<{ slot_id?: number; id?: number }>(
         'global-slots',
         {
           method: 'POST',
           body: JSON.stringify({
             branch_id: effectiveBranchId,
             doctor_id: reqDoctorId,
+            global_doctor_id: reqDoctorId,
             slot_date: slotDate,
             start_time: startTime,
             end_time: endTime,
@@ -1808,7 +2255,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         },
       )
         .catch(() =>
-          fetchGlobalOrdsJson<{ slot_id?: number; id?: number }>(globalBaseUrl, 'slots', {
+          callGlobalUpstream<{ slot_id?: number; id?: number }>('slots', {
             method: 'POST',
             body: JSON.stringify(req.body),
           }),
@@ -1861,6 +2308,295 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         slot_id: duplicate?.slot_id ?? createdSlotId,
         message: `Confirmed slot on ${slotDate} (${startTime}-${endTime}).`,
       });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.post('/api/global/global-slots', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN' && user.role !== 'DOCTOR') {
+      res.status(403).json({
+        status: 'error',
+        message: 'Only Doctors, Branch Admins, or Super Admin can create global branch slots.',
+      });
+      return;
+    }
+    const reqBranchId = Number(req.body?.branch_id || user.branch_id || 0);
+    if (user.role === 'ADMIN' && !assertBranchMutationAccess(res, user, reqBranchId, 'Global OPD Slot')) {
+      return;
+    }
+    const ownDoctorId = Number(user.global_doctor_id ?? user.doctor_id ?? 0);
+    const reqDoctorId = Number(req.body?.global_doctor_id || req.body?.doctor_id || (user.role === 'DOCTOR' ? ownDoctorId : 0));
+    if (user.role === 'DOCTOR' && ownDoctorId && reqDoctorId !== ownDoctorId) {
+      res.status(403).json({ status: 'error', message: 'Doctors can only create slots for their own schedule.' });
+      return;
+    }
+    const slotDate = getIsoDatePart(String(req.body?.slot_date || ''));
+    const startTime = String(req.body?.start_time || '').trim();
+    const endTime = String(req.body?.end_time || '').trim();
+    if (!reqDoctorId || !slotDate || !startTime || !endTime) {
+      res.status(400).json({ status: 'error', message: 'global_doctor_id, slot_date, start_time, and end_time are required.' });
+      return;
+    }
+    try {
+      const catalog = await fetchGlobalNetworkCatalog(ordsBaseUrl);
+      const gdoc = catalog.globalDoctors.find((d) => Number(d.global_doctor_id) === reqDoctorId);
+      const effectiveBranchId = reqBranchId || gdoc?.branch_id || 0;
+      const branch = catalog.branches.find((b) => Number(b.branch_id) === effectiveBranchId);
+      const remoteRes = await callGlobalUpstream<{ status?: string; slot_id?: number; id?: number }>(
+        'global-slots',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            branch_id: effectiveBranchId,
+            doctor_id: reqDoctorId,
+            global_doctor_id: reqDoctorId,
+            slot_date: slotDate,
+            start_time: startTime,
+            end_time: endTime,
+            max_patients_per_slot: Number(req.body?.max_patients_per_slot || 1),
+          }),
+        },
+      ).catch(() => null);
+      const sidecar = readGlobalSidecarStore();
+      const createdSlotId =
+        Number(remoteRes?.slot_id || remoteRes?.id || 0) ||
+        sidecar.global_slots.reduce((m, s) => Math.max(m, Number(s.slot_id || 90000)), 90000) + 1;
+      sidecar.global_slots.push({
+        slot_id: createdSlotId,
+        branch_id: effectiveBranchId,
+        branch_code: branch?.branch_code || gdoc?.branch_code || `BR-${effectiveBranchId}`,
+        branch_name: branch?.branch_name || gdoc?.branch_name || `Branch #${effectiveBranchId}`,
+        branch_timezone: branch?.timezone_iana || 'UTC',
+        currency_code: branch?.currency_code || gdoc?.currency_code || 'USD',
+        country_code: branch?.country_code || 'INTL',
+        country_name: branch?.country_name || 'Global',
+        branch_resolution: 'LINKED',
+        doctor_id: reqDoctorId,
+        doctor_name: gdoc ? `Dr. ${gdoc.first_name} ${gdoc.last_name}` : user.full_name,
+        department_id: gdoc?.global_dept_id || 0,
+        department_name: gdoc?.department_name || 'General OPD',
+        slot_date: slotDate,
+        start_time: startTime,
+        end_time: endTime,
+        max_patients_per_slot: Number(req.body?.max_patients_per_slot || 1),
+        booked_patients: 0,
+        status: 'AVAILABLE',
+        confirmed_by_doctor: 'Y',
+      });
+      writeGlobalSidecarStore(sidecar);
+      recordOpenedSlotKey(reqDoctorId, slotDate, startTime);
+      res.status(201).json({ status: 'success', slot_id: createdSlotId });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.put('/api/global/global-slots/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN' && user.role !== 'DOCTOR') {
+      res.status(403).json({ status: 'error', message: 'Insufficient privileges to update global slot.' });
+      return;
+    }
+    const slotId = Number(req.params.id);
+    if (!slotId || Number.isNaN(slotId)) {
+      res.status(400).json({ status: 'error', message: 'Invalid slot ID.' });
+      return;
+    }
+    try {
+      const sidecar = readGlobalSidecarStore();
+      const sidecarIdx = sidecar.global_slots.findIndex((s) => Number(s.slot_id) === slotId);
+      const existing = sidecarIdx >= 0 ? sidecar.global_slots[sidecarIdx] : undefined;
+      if (user.role === 'ADMIN' && existing) {
+        if (!assertBranchMutationAccess(res, user, existing.branch_id, `Global Slot #${slotId}`)) return;
+      }
+      const ownDocId = Number(user.global_doctor_id ?? user.doctor_id ?? 0);
+      if (user.role === 'DOCTOR' && existing && ownDocId && Number(existing.doctor_id) !== ownDocId) {
+        res.status(403).json({ status: 'error', message: 'Doctors can only edit their own schedule slots.' });
+        return;
+      }
+      const patchBody = {
+        ...(req.body?.slot_date ? { slot_date: getIsoDatePart(String(req.body.slot_date)) } : {}),
+        ...(req.body?.start_time ? { start_time: String(req.body.start_time).trim() } : {}),
+        ...(req.body?.end_time ? { end_time: String(req.body.end_time).trim() } : {}),
+        ...(req.body?.max_patients_per_slot !== undefined
+          ? { max_patients_per_slot: Number(req.body.max_patients_per_slot) }
+          : {}),
+      };
+      const result = await callGlobalUpstream<Record<string, unknown>>(`global-slots/${slotId}`, {
+        method: 'PUT',
+        body: JSON.stringify(patchBody),
+      }).catch((err) => {
+        if (sidecarIdx < 0) throw err;
+        return null;
+      });
+      if (sidecarIdx >= 0) {
+        const cur = sidecar.global_slots[sidecarIdx];
+        const nextMax = patchBody.max_patients_per_slot ?? cur.max_patients_per_slot;
+        sidecar.global_slots[sidecarIdx] = {
+          ...cur,
+          ...(patchBody.slot_date ? { slot_date: patchBody.slot_date } : {}),
+          ...(patchBody.start_time ? { start_time: patchBody.start_time } : {}),
+          ...(patchBody.end_time ? { end_time: patchBody.end_time } : {}),
+          max_patients_per_slot: nextMax,
+          status:
+            cur.status === 'CANCELLED'
+              ? 'CANCELLED'
+              : cur.booked_patients >= nextMax
+                ? 'SOLD_OUT'
+                : 'AVAILABLE',
+        };
+        writeGlobalSidecarStore(sidecar);
+      }
+      res.json(result || { status: 'success', slot_id: slotId, message: 'Global slot updated' });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.delete('/api/global/global-slots/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN' && user.role !== 'DOCTOR') {
+      res.status(403).json({ status: 'error', message: 'Insufficient privileges to cancel global slot.' });
+      return;
+    }
+    const slotId = Number(req.params.id);
+    if (!slotId || Number.isNaN(slotId)) {
+      res.status(400).json({ status: 'error', message: 'Invalid slot ID.' });
+      return;
+    }
+    try {
+      const sidecar = readGlobalSidecarStore();
+      const sidecarIdx = sidecar.global_slots.findIndex((s) => Number(s.slot_id) === slotId);
+      const existing = sidecarIdx >= 0 ? sidecar.global_slots[sidecarIdx] : undefined;
+      if (user.role === 'ADMIN' && existing) {
+        if (!assertBranchMutationAccess(res, user, existing.branch_id, `Global Slot #${slotId}`)) return;
+      }
+      const ownDocId = Number(user.global_doctor_id ?? user.doctor_id ?? 0);
+      if (user.role === 'DOCTOR' && existing && ownDocId && Number(existing.doctor_id) !== ownDocId) {
+        res.status(403).json({ status: 'error', message: 'Doctors can only cancel their own schedule slots.' });
+        return;
+      }
+      const result = await callGlobalUpstream<Record<string, unknown>>(`global-slots/${slotId}`, {
+        method: 'DELETE',
+        body: JSON.stringify(actorGovernanceMeta(user)),
+      }).catch((err) => {
+        if (sidecarIdx < 0) throw err;
+        return null;
+      });
+      if (sidecarIdx >= 0) {
+        sidecar.global_slots[sidecarIdx] = {
+          ...sidecar.global_slots[sidecarIdx],
+          status: 'CANCELLED',
+        };
+        writeGlobalSidecarStore(sidecar);
+      }
+      res.json(result || { status: 'success', slot_id: slotId, message: 'Global slot cancelled' });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  // Global Doctor Leaves (HOSPITAL_GLOBAL_SCHEDULE_API)
+  app.get('/api/global/global-doctor-leaves', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    try {
+      const raw = await fetchGlobalItems<Record<string, unknown>>(globalBaseUrl, 'global-doctor-leaves').catch(
+        () => [] as Array<Record<string, unknown>>,
+      );
+      let items = raw;
+      if (user.role === 'DOCTOR') {
+        const ownDocId = Number(user.global_doctor_id ?? user.doctor_id ?? 0);
+        items = raw.filter((l) => Number(l.global_doctor_id ?? l.doctor_id) === ownDocId);
+      } else if (user.role === 'ADMIN' && user.branch_id) {
+        items = raw.filter((l) => Number(l.branch_id) === Number(user.branch_id));
+      }
+      res.json({ status: 'success', items });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.post('/api/global/global-doctor-leaves', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'DOCTOR' && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only doctors or administrators can submit global leave requests.' });
+      return;
+    }
+    const ownDocId = Number(user.global_doctor_id ?? user.doctor_id ?? 0);
+    const globalDoctorId = Number(
+      req.body?.global_doctor_id || req.body?.doctor_id || (user.role === 'DOCTOR' ? ownDocId : 0),
+    );
+    if (user.role === 'DOCTOR' && ownDocId && globalDoctorId !== ownDocId) {
+      res.status(403).json({ status: 'error', message: 'Doctors can only submit leave requests for themselves.' });
+      return;
+    }
+    const startDate = getIsoDatePart(String(req.body?.start_date || ''));
+    const endDate = getIsoDatePart(String(req.body?.end_date || ''));
+    if (!globalDoctorId || !startDate || !endDate) {
+      res.status(400).json({ status: 'error', message: 'global_doctor_id, start_date, and end_date are required.' });
+      return;
+    }
+    try {
+      if (user.role === 'ADMIN') {
+        const docs = await fetchGlobalBranchDoctors(ordsBaseUrl);
+        const doc = docs.find((d) => Number(d.global_doctor_id) === globalDoctorId);
+        if (doc && !assertBranchMutationAccess(res, user, doc.branch_id, `Dr. ${doc.first_name} ${doc.last_name}`)) {
+          return;
+        }
+      }
+      const result = await callGlobalUpstream<Record<string, unknown>>('global-doctor-leaves', {
+        method: 'POST',
+        body: JSON.stringify({
+          global_doctor_id: globalDoctorId,
+          start_date: startDate,
+          end_date: endDate,
+          leave_reason: String(req.body?.leave_reason || '').trim(),
+          requested_by: String(req.body?.requested_by || user.full_name).trim(),
+        }),
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.post('/api/global/global-doctor-leaves/:id/decide', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+      res.status(403).json({ status: 'error', message: 'Only Super Admin or Branch Admin can decide global doctor leave requests.' });
+      return;
+    }
+    const leaveId = Number(req.params.id);
+    const decision = String(req.body?.decision || '').trim().toUpperCase();
+    if (!leaveId || (decision !== 'APPROVED' && decision !== 'REJECTED')) {
+      res.status(400).json({ status: 'error', message: 'Valid leave ID and APPROVED or REJECTED decision are required.' });
+      return;
+    }
+    try {
+      if (user.role === 'ADMIN') {
+        const leaves = await fetchGlobalItems<Record<string, unknown>>(globalBaseUrl, 'global-doctor-leaves').catch(() => []);
+        const match = leaves.find((l) => Number(l.leave_id) === leaveId);
+        const targetBranchId = Number(match?.branch_id ?? req.body?.branch_id ?? user.branch_id ?? 0);
+        if (!assertBranchMutationAccess(res, user, targetBranchId, `Global Leave #${leaveId}`)) {
+          return;
+        }
+      }
+      const result = await callGlobalUpstream<Record<string, unknown>>(
+        `global-doctor-leaves/${leaveId}/decide`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            decision,
+            actor_role: user.role,
+            actor_branch_id: user.branch_id ?? null,
+            decided_by: user.full_name,
+            comments: String(req.body?.comments || '').trim(),
+          }),
+        },
+      );
+      res.json(result);
     } catch (err) {
       sendErr(res, err);
     }
@@ -2052,14 +2788,28 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         (branch ? branch.is_headquarters !== 'Y' : false);
 
       if (useSidecarBooking) {
+        const remoteBook = await callGlobalUpstream<{
+          appointment_id?: number;
+          appointment_ref?: string;
+          hold_expires_at?: string | null;
+        }>('global-appointments', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(8_000),
+        }).catch(() => null);
+
         const nextApptId =
+          Number(remoteBook?.appointment_id || 0) ||
           Math.max(
             95000,
             sidecar.global_appointments.reduce((m, a) => Math.max(m, Number(a.appointment_id || 95000)), 95000),
             remoteAppointments.reduce((m, a) => Math.max(m, Number(a.appointment_id || 0)), 0),
           ) + 1;
-        const apptRef = `GBR-${branch?.branch_code || targetSlot.branch_code || branchId}-${nextApptId}`;
-        const holdExpiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+        const apptRef =
+          String(remoteBook?.appointment_ref || '').trim() ||
+          `GBR-${branch?.branch_code || targetSlot.branch_code || branchId}-${nextApptId}`;
+        const holdExpiresAt =
+          remoteBook?.hold_expires_at || new Date(Date.now() + 10 * 60 * 1000).toISOString();
         const createdAppt: GlobalAppointment = {
           appointment_id: nextApptId,
           appointment_ref: apptRef,
@@ -2137,15 +2887,173 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         return;
       }
 
-      const result = await fetchGlobalOrdsJson<{
+      const result = await callGlobalUpstream<{
         appointment_id?: number;
         appointment_ref?: string;
         hold_expires_at?: string | null;
-      }>(globalBaseUrl, 'appointments', {
+      }>('appointments', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  // Direct Global Appointments Lifecycle (HOSPITAL_GLOBAL_BOOKING_API)
+  app.post('/api/global/global-appointments', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (!canBookOnGlobalNetwork(user.role)) {
+      res.status(403).json({
+        status: 'error',
+        message: 'Booking on Global CarePulse Network is restricted to Patient accounts.',
+      });
+      return;
+    }
+    const patientId = user.patient_id;
+    const slotId = Number(req.body?.slot_id || 0);
+    if (!patientId || !slotId) {
+      res.status(400).json({ status: 'error', message: 'Valid patient_id and slot_id are required.' });
+      return;
+    }
+    try {
+      expireOverdueGlobalHolds(user);
+      const consultationMode =
+        String(req.body?.consultation_mode || '').trim().toUpperCase() === 'ONLINE'
+          ? 'ONLINE'
+          : 'FACE_TO_FACE';
+      const result = await callGlobalUpstream<Record<string, unknown>>('global-appointments', {
+        method: 'POST',
+        body: JSON.stringify({
+          patient_id: patientId,
+          slot_id: slotId,
+          booking_source: req.body?.booking_source || 'ONLINE',
+          consultation_mode: consultationMode,
+        }),
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.post('/api/global/global-appointments/expire-holds', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    try {
+      const remoteRes = await callGlobalUpstream<{ expired_count?: number }>(
+        'global-appointments/expire-holds',
+        { method: 'POST', body: JSON.stringify({}) },
+      ).catch(() => ({ expired_count: 0 }));
+      const sidecarCount = expireOverdueGlobalHolds(user);
+      res.json({
+        status: 'success',
+        expired_count: Number(remoteRes?.expired_count || 0) + sidecarCount,
+      });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.post('/api/global/global-appointments/:id/pay-and-confirm', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    const apptId = Number(req.params.id);
+    if (!apptId || Number.isNaN(apptId)) {
+      res.status(400).json({ status: 'error', message: 'Invalid global appointment ID.' });
+      return;
+    }
+    try {
+      const paymentMethod = String(req.body?.payment_method || 'UPI').trim().toUpperCase();
+      const sidecar = readGlobalSidecarStore();
+      const sidecarAppt = sidecar.global_appointments.find((a) => Number(a.appointment_id) === apptId);
+      if (sidecarAppt && user.role === 'PATIENT' && Number(sidecarAppt.patient_id) !== Number(user.patient_id)) {
+        res.status(403).json({ status: 'error', message: 'Patients can only pay for their own appointments.' });
+        return;
+      }
+      const result = await callGlobalUpstream<Record<string, unknown>>(
+        `global-appointments/${apptId}/pay-and-confirm`,
+        { method: 'POST', body: JSON.stringify({ payment_method: paymentMethod }) },
+      ).catch((err) => {
+        if (!sidecarAppt) throw err;
+        return null;
+      });
+      if (sidecarAppt) {
+        sidecarAppt.status = 'CONFIRMED';
+        sidecarAppt.hold_expires_at = null;
+        writeGlobalSidecarStore(sidecar);
+      }
+      res.json(result || { status: 'success', appointment_id: apptId, message: 'Appointment paid and confirmed' });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.post('/api/global/global-appointments/:id/cancel', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    const apptId = Number(req.params.id);
+    if (!apptId || Number.isNaN(apptId)) {
+      res.status(400).json({ status: 'error', message: 'Invalid global appointment ID.' });
+      return;
+    }
+    try {
+      const sidecar = readGlobalSidecarStore();
+      const sidecarAppt = sidecar.global_appointments.find((a) => Number(a.appointment_id) === apptId);
+      if (sidecarAppt && user.role === 'PATIENT' && Number(sidecarAppt.patient_id) !== Number(user.patient_id)) {
+        res.status(403).json({ status: 'error', message: 'Patients can only cancel their own appointments.' });
+        return;
+      }
+      const result = await callGlobalUpstream<Record<string, unknown>>(
+        `global-appointments/${apptId}/cancel`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            cancelled_by: String(req.body?.cancelled_by || user.role || 'PATIENT').toUpperCase(),
+            reason: String(req.body?.reason || '').trim(),
+          }),
+        },
+      ).catch((err) => {
+        if (!sidecarAppt) throw err;
+        return null;
+      });
+      if (sidecarAppt) {
+        sidecarAppt.status = 'CANCELLED';
+        sidecarAppt.hold_expires_at = null;
+        writeGlobalSidecarStore(sidecar);
+        releaseGlobalSlotForCancelledAppt(sidecarAppt);
+      }
+      res.json(result || { status: 'success', appointment_id: apptId, message: 'Appointment cancelled' });
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.post('/api/global/global-appointments/:id/outcome', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role === 'PATIENT') {
+      res.status(403).json({ status: 'error', message: 'Only clinical staff can record appointment outcomes.' });
+      return;
+    }
+    const apptId = Number(req.params.id);
+    const outcome = String(req.body?.outcome || '').trim().toUpperCase();
+    if (!apptId || (outcome !== 'COMPLETED' && outcome !== 'NO_SHOW')) {
+      res.status(400).json({ status: 'error', message: 'Valid appointment ID and outcome (COMPLETED or NO_SHOW) are required.' });
+      return;
+    }
+    try {
+      const sidecar = readGlobalSidecarStore();
+      const sidecarAppt = sidecar.global_appointments.find((a) => Number(a.appointment_id) === apptId);
+      const result = await callGlobalUpstream<Record<string, unknown>>(
+        `global-appointments/${apptId}/outcome`,
+        { method: 'POST', body: JSON.stringify({ outcome }) },
+      ).catch((err) => {
+        if (!sidecarAppt) throw err;
+        return null;
+      });
+      if (sidecarAppt) {
+        sidecarAppt.status = outcome;
+        writeGlobalSidecarStore(sidecar);
+      }
+      res.json(result || { status: 'success', appointment_id: apptId, message: 'Appointment outcome updated' });
     } catch (err) {
       sendErr(res, err);
     }
@@ -2215,11 +3123,30 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
           });
           return;
         }
-        const nextPayId =
-          sidecar.global_payments.reduce((m, p) => Math.max(m, Number(p.payment_id || 98000)), 98000) + 1;
-        const payRef = `GPAY-${Date.now()}`;
         const localAmount = Number(req.body?.local_amount || req.body?.amount || 0);
         const inrAmount = Number(req.body?.amount_inr || req.body?.amount || localAmount);
+        const remotePay = await callGlobalUpstream<{ payment_id?: number; payment_ref?: string }>(
+          'payments',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              ...req.body,
+              appointment_id: apptId,
+              branch_id: sidecarAppt.branch_id,
+              local_currency: String(req.body?.currency_code || req.body?.local_currency || sidecarAppt.currency_code || 'INR'),
+              local_amount: localAmount,
+              base_inr_amount: inrAmount,
+              fx_rate_to_inr: Number(req.body?.fx_rate_to_inr || 1),
+              payment_method: String(req.body?.payment_method || 'CARD').toUpperCase(),
+            }),
+            signal: AbortSignal.timeout(8_000),
+          },
+        ).catch(() => null);
+
+        const nextPayId =
+          Number(remotePay?.payment_id || 0) ||
+          sidecar.global_payments.reduce((m, p) => Math.max(m, Number(p.payment_id || 98000)), 98000) + 1;
+        const payRef = String(remotePay?.payment_ref || '').trim() || `GPAY-${Date.now()}`;
         const createdPay: GlobalPayment = {
           payment_id: nextPayId,
           appointment_id: apptId,
@@ -2230,7 +3157,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
           country_code: sidecarAppt.country_code || 'INTL',
           payment_ref: payRef,
           base_inr_amount: inrAmount,
-          local_currency: String(req.body?.currency_code || sidecarAppt.currency_code || 'INR'),
+          local_currency: String(req.body?.currency_code || req.body?.local_currency || sidecarAppt.currency_code || 'INR'),
           local_amount: localAmount,
           fx_rate_to_inr: Number(req.body?.fx_rate_to_inr || 1),
           payment_method: String(req.body?.payment_method || 'CARD').toUpperCase(),
@@ -2245,7 +3172,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         return;
       }
 
-      const result = await fetchGlobalOrdsJson(globalBaseUrl, 'payments', {
+      const result = await callGlobalUpstream('payments', {
         method: 'POST',
         body: JSON.stringify(req.body),
       });
@@ -2287,7 +3214,7 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         postal_code: req.body.postal_code || null,
         preferred_currency: req.body.preferred_currency || null,
       };
-      const result = await fetchGlobalOrdsJson(globalBaseUrl, 'patient-profiles', {
+      const result = await callGlobalUpstream('patient-profiles', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
@@ -2320,11 +3247,38 @@ export function registerGlobalRoutes(app: Express, deps: GlobalRouteDeps): void 
         ...req.body,
         requested_by: req.body?.requested_by || user.full_name,
       };
-      const result = await fetchGlobalOrdsJson(globalBaseUrl, 'referrals', {
+      const result = await callGlobalUpstream('referrals', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       res.status(201).json(result);
+    } catch (err) {
+      sendErr(res, err);
+    }
+  });
+
+  app.put('/api/global/referrals/:id', requireAuth, async (req, res) => {
+    const user = userOf(req);
+    if (user.role === 'PATIENT') {
+      res.status(403).json({ status: 'error', message: 'Only hospital staff can update cross-branch referrals.' });
+      return;
+    }
+    const referralId = Number(req.params.id);
+    if (!referralId || Number.isNaN(referralId)) {
+      res.status(400).json({ status: 'error', message: 'Invalid referral ID.' });
+      return;
+    }
+    try {
+      const payload = {
+        ...req.body,
+        updated_by: req.body?.updated_by || user.full_name,
+        ...actorGovernanceMeta(user),
+      };
+      const result = await callGlobalUpstream(`referrals/${referralId}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      res.json(result);
     } catch (err) {
       sendErr(res, err);
     }

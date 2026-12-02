@@ -1,9 +1,11 @@
 export type BackendMode = 'HYBRID' | 'OIC' | 'ORDS';
 export type ServedBy = 'OIC' | 'ORDS';
 
-export type OicPhaseId = 'phase1' | 'phase2' | 'phase3' | 'phase4' | 'phase5';
+export type RoutingScope = 'CORE' | 'GLOBAL';
 
-export const ALL_OIC_PHASES: OicPhaseId[] = ['phase1', 'phase2', 'phase3', 'phase4', 'phase5'];
+export type OicPhaseId = 'phase1' | 'phase2' | 'phase3' | 'phase4' | 'phase5' | 'phase6';
+
+export const ALL_OIC_PHASES: OicPhaseId[] = ['phase1', 'phase2', 'phase3', 'phase4', 'phase5', 'phase6'];
 
 export interface OicIntegrationRoute {
   integrationName: string;
@@ -110,6 +112,116 @@ export const OIC_INTEGRATIONS_CATALOG: OicIntegrationDescriptor[] = [
       'POST/PUT/DELETE /departments',
       'POST/PUT/DELETE /consultation-types',
       'POST/PUT/DELETE /doctors',
+    ],
+  },
+  {
+    integrationName: 'HOSPITAL_FEEDBACK_API',
+    version: '1.0',
+    swaggerPath: '/HOSPITAL_FEEDBACK_API/1.0/metadata/swagger',
+    phase: 'phase4',
+    summary: 'Patient Feedback Reviews & Visibility Moderation',
+    operations: ['POST /reviews', 'PUT /reviews/{id}', 'POST /reviews/{id}/visibility'],
+  },
+  {
+    integrationName: 'HOSPITAL_GLOBAL_GEO_API',
+    version: '1.0',
+    swaggerPath: '/HOSPITAL_GLOBAL_GEO_API/1.0/metadata/swagger',
+    phase: 'phase6',
+    summary: 'Global Geography Master (Countries, States & Cities)',
+    operations: [
+      'POST /countries',
+      'PUT /countries/{id}',
+      'DELETE /countries/{id}',
+      'POST /states',
+      'PUT /states/{id}',
+      'DELETE /states/{id}',
+      'POST /cities',
+      'PUT /cities/{id}',
+      'DELETE /cities/{id}',
+    ],
+  },
+  {
+    integrationName: 'HOSPITAL_GLOBAL_BRANCH_API',
+    version: '1.0',
+    swaggerPath: '/HOSPITAL_GLOBAL_BRANCH_API/1.0/metadata/swagger',
+    phase: 'phase6',
+    summary: 'Global Hospital Branches & HQ Department/Doctor Linkages',
+    operations: [
+      'POST /branches',
+      'PUT /branches/{id}',
+      'DELETE /branches/{id}',
+      'POST /branch-departments',
+      'PUT /branch-departments/{id}',
+      'DELETE /branch-departments/{id}',
+      'POST /doctor-branches',
+      'PUT /doctor-branches/{id}',
+      'DELETE /doctor-branches/{id}',
+    ],
+  },
+  {
+    integrationName: 'HOSPITAL_GLOBAL_GOVERNANCE_API',
+    version: '1.0',
+    swaggerPath: '/HOSPITAL_GLOBAL_GOVERNANCE_API/1.0/metadata/swagger',
+    phase: 'phase6',
+    summary: 'Single-Branch Administrators & Cross-Branch Referrals',
+    operations: [
+      'POST /branch-admins',
+      'PUT /branch-admins/{id}',
+      'DELETE /branch-admins/{id}',
+      'POST /referrals',
+      'PUT /referrals/{id}',
+    ],
+  },
+  {
+    integrationName: 'HOSPITAL_GLOBAL_CATALOG_API',
+    version: '1.0',
+    swaggerPath: '/HOSPITAL_GLOBAL_CATALOG_API/1.0/metadata/swagger',
+    phase: 'phase6',
+    summary: 'Global Departments, Consultation Types, Doctors & Credentials',
+    operations: [
+      'POST /global-departments',
+      'PUT /global-departments/{id}',
+      'DELETE /global-departments/{id}',
+      'POST /global-consultation-types',
+      'PUT /global-consultation-types/{id}',
+      'DELETE /global-consultation-types/{id}',
+      'POST /global-doctors',
+      'PUT /global-doctors/{id}',
+      'DELETE /global-doctors/{id}',
+      'POST /doctor-credentials',
+      'PUT /doctor-credentials/{id}',
+    ],
+  },
+  {
+    integrationName: 'HOSPITAL_GLOBAL_SCHEDULE_API',
+    version: '1.0',
+    swaggerPath: '/HOSPITAL_GLOBAL_SCHEDULE_API/1.0/metadata/swagger',
+    phase: 'phase6',
+    summary: 'Global Branch Slots, HQ Bridge Slots & Global Doctor Leaves',
+    operations: [
+      'POST /slots',
+      'POST /global-slots',
+      'PUT /global-slots/{id}',
+      'DELETE /global-slots/{id}',
+      'POST /global-doctor-leaves',
+      'POST /global-doctor-leaves/{id}/decide',
+    ],
+  },
+  {
+    integrationName: 'HOSPITAL_GLOBAL_BOOKING_API',
+    version: '1.0',
+    swaggerPath: '/HOSPITAL_GLOBAL_BOOKING_API/1.0/metadata/swagger',
+    phase: 'phase6',
+    summary: 'Global Multi-Currency Bookings, Payments, Holds & Outcomes',
+    operations: [
+      'POST /appointments',
+      'POST /payments',
+      'POST /patient-profiles',
+      'POST /global-appointments',
+      'POST /global-appointments/{id}/pay-and-confirm',
+      'POST /global-appointments/{id}/cancel',
+      'POST /global-appointments/{id}/outcome',
+      'POST /global-appointments/expire-holds',
     ],
   },
 ];
@@ -368,6 +480,69 @@ export const OIC_PHASE_SPECS: OicPhaseSpec[] = [
       },
     ],
   },
+  {
+    id: 'phase6',
+    order: 6,
+    title: 'Phase 6 · Global Multi-Country & Branch Network',
+    subtitle: 'Global geo, branches, single-branch governance, catalogs, schedules, and multi-currency bookings route via the 6 HOSPITAL_GLOBAL_* OIC integrations.',
+    effortHint: 'Global Sidecar',
+    endpoints: [
+      {
+        id: 'p6-geo',
+        method: 'POST',
+        oicPath: '/countries',
+        integrationName: 'HOSPITAL_GLOBAL_GEO_API',
+        ordsTarget: 'POST/PUT/DELETE /countries, /states, /cities',
+        summary: 'Countries, states, and cities hierarchy',
+        contractHint: 'OIC: HOSPITAL_GLOBAL_GEO_API/1.0',
+      },
+      {
+        id: 'p6-branch',
+        method: 'POST',
+        oicPath: '/branches',
+        integrationName: 'HOSPITAL_GLOBAL_BRANCH_API',
+        ordsTarget: 'POST/PUT/DELETE /branches, /branch-departments, /doctor-branches',
+        summary: 'Hospital branches and HQ linkages',
+        contractHint: 'OIC: HOSPITAL_GLOBAL_BRANCH_API/1.0',
+      },
+      {
+        id: 'p6-governance',
+        method: 'POST',
+        oicPath: '/branch-admins',
+        integrationName: 'HOSPITAL_GLOBAL_GOVERNANCE_API',
+        ordsTarget: 'POST/PUT/DELETE /branch-admins · POST/PUT /referrals',
+        summary: 'Branch admins & cross-branch referrals',
+        contractHint: 'OIC: HOSPITAL_GLOBAL_GOVERNANCE_API/1.0',
+      },
+      {
+        id: 'p6-catalog',
+        method: 'POST',
+        oicPath: '/global-doctors',
+        integrationName: 'HOSPITAL_GLOBAL_CATALOG_API',
+        ordsTarget: 'POST/PUT/DELETE /global-departments, /global-consultation-types, /global-doctors, /doctor-credentials',
+        summary: 'Branch catalogs, doctors & credentials',
+        contractHint: 'OIC: HOSPITAL_GLOBAL_CATALOG_API/1.0',
+      },
+      {
+        id: 'p6-schedule',
+        method: 'POST',
+        oicPath: '/global-slots',
+        integrationName: 'HOSPITAL_GLOBAL_SCHEDULE_API',
+        ordsTarget: 'POST /slots · POST/PUT/DELETE /global-slots · /global-doctor-leaves',
+        summary: 'Global branch slots & doctor leave approvals',
+        contractHint: 'OIC: HOSPITAL_GLOBAL_SCHEDULE_API/1.0',
+      },
+      {
+        id: 'p6-booking',
+        method: 'POST',
+        oicPath: '/global-appointments',
+        integrationName: 'HOSPITAL_GLOBAL_BOOKING_API',
+        ordsTarget: 'POST /appointments, /payments, /patient-profiles, /global-appointments/*',
+        summary: 'Multi-currency bookings, payments & outcomes',
+        contractHint: 'OIC: HOSPITAL_GLOBAL_BOOKING_API/1.0',
+      },
+    ],
+  },
 ];
 
 export function parseBackendMode(raw: unknown): BackendMode | null {
@@ -426,8 +601,40 @@ function splitEndpoint(endpoint: string): { cleanPath: string; queryPart: string
   return { cleanPath: rawPath, queryPart };
 }
 
-export function classifyEndpointPhase(endpoint: string): OicPhaseId {
+const GLOBAL_ONLY_ENDPOINT_PREFIXES = [
+  'countries',
+  'states',
+  'cities',
+  'branches',
+  'branch-departments',
+  'doctor-branches',
+  'branch-admins',
+  'referrals',
+  'global-departments',
+  'global-consultation-types',
+  'global-doctors',
+  'doctor-credentials',
+  'global-slots',
+  'global-doctor-leaves',
+  'patient-profiles',
+  'global-appointments',
+  'reports/branch-utilisation',
+];
+
+function isGlobalOnlyPath(lowerPath: string): boolean {
+  return GLOBAL_ONLY_ENDPOINT_PREFIXES.some(
+    (prefix) => lowerPath === prefix || lowerPath.startsWith(`${prefix}/`),
+  );
+}
+
+export function classifyEndpointPhase(
+  endpoint: string,
+  scope: RoutingScope = 'CORE',
+): OicPhaseId {
   const path = splitEndpoint(endpoint).cleanPath.toLowerCase();
+  if (scope === 'GLOBAL' || isGlobalOnlyPath(path)) {
+    return 'phase6';
+  }
   if (
     path.startsWith('departments') ||
     path.startsWith('consultation-types') ||
@@ -457,7 +664,8 @@ export function classifyEndpointPhase(endpoint: string): OicPhaseId {
     path.startsWith('payments') ||
     path.startsWith('token_queue') ||
     path.startsWith('medical-records') ||
-    path.startsWith('prescriptions')
+    path.startsWith('prescriptions') ||
+    path.startsWith('feedback/')
   ) {
     return 'phase4';
   }
@@ -472,9 +680,110 @@ export function normalizeEnabledPhases(phases?: unknown): OicPhaseId[] {
   return Array.from(new Set(valid));
 }
 
+function resolveGlobalOicIntegrationRoute(
+  upperMethod: string,
+  cleanPath: string,
+  lower: string,
+): OicIntegrationRoute | null {
+  // 1. HOSPITAL_GLOBAL_GEO_API (9 ops: countries, states, cities)
+  if (
+    (upperMethod === 'POST' && (lower === 'countries' || lower === 'states' || lower === 'cities')) ||
+    ((upperMethod === 'PUT' || upperMethod === 'DELETE') &&
+      /^(countries|states|cities)\/[^/]+$/.test(lower))
+  ) {
+    return {
+      integrationName: 'HOSPITAL_GLOBAL_GEO_API',
+      version: '1.0',
+      resourcePath: cleanPath,
+    };
+  }
+
+  // 2. HOSPITAL_GLOBAL_BRANCH_API (9 ops: branches, branch-departments, doctor-branches)
+  if (
+    (upperMethod === 'POST' &&
+      (lower === 'branches' || lower === 'branch-departments' || lower === 'doctor-branches')) ||
+    ((upperMethod === 'PUT' || upperMethod === 'DELETE') &&
+      /^(branches|branch-departments|doctor-branches)\/[^/]+$/.test(lower))
+  ) {
+    return {
+      integrationName: 'HOSPITAL_GLOBAL_BRANCH_API',
+      version: '1.0',
+      resourcePath: cleanPath,
+    };
+  }
+
+  // 3. HOSPITAL_GLOBAL_GOVERNANCE_API (5 ops: branch-admins POST/PUT/DELETE, referrals POST/PUT)
+  if (
+    (upperMethod === 'POST' && lower === 'branch-admins') ||
+    ((upperMethod === 'PUT' || upperMethod === 'DELETE') && /^branch-admins\/[^/]+$/.test(lower)) ||
+    (upperMethod === 'POST' && lower === 'referrals') ||
+    (upperMethod === 'PUT' && /^referrals\/[^/]+$/.test(lower))
+  ) {
+    return {
+      integrationName: 'HOSPITAL_GLOBAL_GOVERNANCE_API',
+      version: '1.0',
+      resourcePath: cleanPath,
+    };
+  }
+
+  // 4. HOSPITAL_GLOBAL_CATALOG_API (11 ops: global-departments, global-consultation-types, global-doctors, doctor-credentials)
+  if (
+    (upperMethod === 'POST' &&
+      (lower === 'global-departments' ||
+        lower === 'global-consultation-types' ||
+        lower === 'global-doctors' ||
+        lower === 'doctor-credentials')) ||
+    ((upperMethod === 'PUT' || upperMethod === 'DELETE') &&
+      /^(global-departments|global-consultation-types|global-doctors)\/[^/]+$/.test(lower)) ||
+    (upperMethod === 'PUT' && /^doctor-credentials\/[^/]+$/.test(lower))
+  ) {
+    return {
+      integrationName: 'HOSPITAL_GLOBAL_CATALOG_API',
+      version: '1.0',
+      resourcePath: cleanPath,
+    };
+  }
+
+  // 5. HOSPITAL_GLOBAL_SCHEDULE_API (6 ops: slots, global-slots, global-doctor-leaves)
+  if (
+    (upperMethod === 'POST' &&
+      (lower === 'slots' ||
+        lower === 'global-slots' ||
+        lower === 'global-doctor-leaves' ||
+        /^global-doctor-leaves\/[^/]+\/decide$/.test(lower))) ||
+    ((upperMethod === 'PUT' || upperMethod === 'DELETE') && /^global-slots\/[^/]+$/.test(lower))
+  ) {
+    return {
+      integrationName: 'HOSPITAL_GLOBAL_SCHEDULE_API',
+      version: '1.0',
+      resourcePath: cleanPath,
+    };
+  }
+
+  // 6. HOSPITAL_GLOBAL_BOOKING_API (8 ops: appointments, payments, patient-profiles, global-appointments*)
+  if (
+    upperMethod === 'POST' &&
+    (lower === 'appointments' ||
+      lower === 'payments' ||
+      lower === 'patient-profiles' ||
+      lower === 'global-appointments' ||
+      lower === 'global-appointments/expire-holds' ||
+      /^global-appointments\/[^/]+\/(pay-and-confirm|cancel|outcome)$/.test(lower))
+  ) {
+    return {
+      integrationName: 'HOSPITAL_GLOBAL_BOOKING_API',
+      version: '1.0',
+      resourcePath: cleanPath,
+    };
+  }
+
+  return null;
+}
+
 export function resolveOicIntegrationRoute(
   method: string,
   endpoint: string,
+  scope: RoutingScope = 'CORE',
 ): OicIntegrationRoute | null {
   const upperMethod = String(method || 'GET').trim().toUpperCase();
   if (upperMethod === 'GET' || upperMethod === 'HEAD' || upperMethod === 'OPTIONS') {
@@ -483,6 +792,10 @@ export function resolveOicIntegrationRoute(
 
   const { cleanPath } = splitEndpoint(endpoint);
   const lower = cleanPath.toLowerCase();
+
+  if (scope === 'GLOBAL') {
+    return resolveGlobalOicIntegrationRoute(upperMethod, cleanPath, lower);
+  }
 
   // 1. CAREPULS_BOOK_APPOINTM_MAIN (Booking orchestrator)
   if (upperMethod === 'POST' && lower === 'appointments') {
@@ -710,6 +1023,10 @@ export function resolveOicIntegrationRoute(
     };
   }
 
+  if (isGlobalOnlyPath(lower)) {
+    return resolveGlobalOicIntegrationRoute(upperMethod, cleanPath, lower);
+  }
+
   return null;
 }
 
@@ -721,6 +1038,7 @@ export function resolveRoutingDecision(params: {
   ordsBaseUrl: string;
   oicBaseUrl: string;
   enabledPhases?: OicPhaseId[];
+  scope?: RoutingScope;
 }): RoutingDecision {
   const {
     mode,
@@ -730,10 +1048,11 @@ export function resolveRoutingDecision(params: {
     ordsBaseUrl,
     oicBaseUrl,
     enabledPhases = ALL_OIC_PHASES,
+    scope = 'CORE',
   } = params;
 
   const upperMethod = String(method || 'GET').trim().toUpperCase();
-  const phase = classifyEndpointPhase(endpoint);
+  const phase = classifyEndpointPhase(endpoint, scope);
   const cleanOrds = ordsBaseUrl.replace(/\/+$/, '');
   const cleanOic = oicBaseUrl.replace(/\/+$/, '');
   const raw = String(endpoint || '').replace(/^\/+/, '');
@@ -753,7 +1072,7 @@ export function resolveRoutingDecision(params: {
   // Rule 2: Write endpoints (POST, PUT, PATCH, DELETE) route to OIC when mode is HYBRID or OIC
   const oicModeActive = (mode === 'HYBRID' || mode === 'OIC') && oicConfigured;
   if (oicModeActive && enabledPhases.includes(phase)) {
-    const oicRoute = resolveOicIntegrationRoute(upperMethod, endpoint);
+    const oicRoute = resolveOicIntegrationRoute(upperMethod, endpoint, scope);
     if (oicRoute && cleanOic) {
       const { queryPart } = splitEndpoint(endpoint);
       return {
@@ -782,6 +1101,7 @@ export function buildUpstreamUrl(
   endpoint: string,
   targetBackend: ServedBy,
   method = 'GET',
+  scope: RoutingScope = 'CORE',
 ): string {
   if (targetBackend === 'ORDS') {
     return `${ordsBaseUrl.replace(/\/+$/, '')}/${String(endpoint || '').replace(/^\/+/, '')}`;
@@ -793,6 +1113,7 @@ export function buildUpstreamUrl(
     oicConfigured: Boolean(oicBaseUrl),
     ordsBaseUrl,
     oicBaseUrl,
+    scope,
   });
   return decision.url;
 }
@@ -802,6 +1123,7 @@ export function normalizeOicMutationPayload(
   endpoint: string,
   body: unknown,
   actorLabel = 'SYSTEM',
+  scope: RoutingScope = 'CORE',
 ): Record<string, unknown> {
   const payload =
     body && typeof body === 'object' && !Array.isArray(body)
@@ -810,6 +1132,64 @@ export function normalizeOicMutationPayload(
   const upperMethod = String(method || 'GET').trim().toUpperCase();
   const { cleanPath } = splitEndpoint(endpoint);
   const lower = cleanPath.toLowerCase();
+
+  if (scope === 'GLOBAL' || isGlobalOnlyPath(lower)) {
+    if (lower === 'countries' && upperMethod === 'POST') {
+      return {
+        ...payload,
+        currency_symbol: payload.currency_symbol ?? '',
+        phone_dial_code: payload.phone_dial_code ?? '+1',
+        default_timezone: payload.default_timezone ?? 'UTC',
+      };
+    }
+    if (/^branches(\/[^/]+)?$/.test(lower) && (upperMethod === 'POST' || upperMethod === 'PUT')) {
+      return {
+        ...payload,
+        address_line: payload.address_line ?? '',
+        postal_code: payload.postal_code ?? '',
+        phone: payload.phone ?? '',
+        email: payload.email ?? '',
+        emergency_24x7: payload.emergency_24x7 ?? 'N',
+        telehealth_enabled: payload.telehealth_enabled ?? 'Y',
+      };
+    }
+    if (
+      /^global-(departments|consultation-types)(\/[^/]+)?$/.test(lower) &&
+      (upperMethod === 'POST' || upperMethod === 'PUT')
+    ) {
+      return {
+        ...payload,
+        description: payload.description ?? '',
+      };
+    }
+    if (/^global-doctors(\/[^/]+)?$/.test(lower) && (upperMethod === 'POST' || upperMethod === 'PUT')) {
+      return {
+        ...payload,
+        specialization: payload.specialization ?? '',
+        tele_consult_flag: payload.tele_consult_flag ?? 'Y',
+        employment_type: payload.employment_type ?? 'FULL_TIME',
+      };
+    }
+    if (/^referrals(\/[^/]+)?$/.test(lower) && (upperMethod === 'POST' || upperMethod === 'PUT')) {
+      return {
+        ...payload,
+        clinical_reason: payload.clinical_reason ?? '',
+        notes: payload.notes ?? '',
+      };
+    }
+    if (
+      (/^global-doctor-leaves\/[^/]+\/decide$/.test(lower) ||
+        /^global-appointments\/[^/]+\/cancel$/.test(lower)) &&
+      upperMethod === 'POST'
+    ) {
+      return {
+        ...payload,
+        comments: payload.comments ?? '',
+        reason: payload.reason ?? '',
+      };
+    }
+    return payload;
+  }
 
   if (lower === 'departments' && upperMethod === 'POST') {
     return {

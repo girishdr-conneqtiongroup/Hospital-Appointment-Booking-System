@@ -119,6 +119,7 @@ export function GlobalNetworkPage({ onNavigate, onDataChanged }: GlobalNetworkPa
   const [refReason, setRefReason] = useState('');
   const [refNotes, setRefNotes] = useState('');
   const [creatingRef, setCreatingRef] = useState(false);
+  const [updatingRefId, setUpdatingRefId] = useState<number | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -289,6 +290,22 @@ export function GlobalNetworkPage({ onNavigate, onDataChanged }: GlobalNetworkPa
       notify(err instanceof Error ? err.message : 'Unable to create referral', 'error');
     } finally {
       setCreatingRef(false);
+    }
+  };
+
+  const handleUpdateReferralStatus = async (
+    referral: GlobalBranchReferral,
+    status: 'ACCEPTED' | 'COMPLETED' | 'CANCELLED',
+  ) => {
+    setUpdatingRefId(referral.referral_id);
+    try {
+      await globalApi.updateReferral(referral.referral_id, { status });
+      notify(`Referral ${referral.referral_ref} updated to ${status}`, 'success');
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update referral status', 'error');
+    } finally {
+      setUpdatingRefId(null);
     }
   };
 
@@ -999,33 +1016,75 @@ export function GlobalNetworkPage({ onNavigate, onDataChanged }: GlobalNetworkPa
                     <th className="px-4 py-3">Specialty / Doctor</th>
                     <th className="px-4 py-3">Priority</th>
                     <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {referrals.map((r) => (
-                    <tr key={r.referral_id} className="hover:bg-teal-50/35">
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-800">
-                        {r.referral_ref}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-slate-900">{r.patient_name}</td>
-                      <td className="px-4 py-3 text-xs text-slate-700">
-                        {r.source_branch_name || `Branch #${r.source_branch_id}`} →{' '}
-                        <strong className="text-teal-800">
-                          {r.target_branch_name || `Branch #${r.target_branch_id}`}
-                        </strong>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-700">
-                        {r.department_name || `Dept #${r.department_id}`}
-                        {r.doctor_name ? ` · ${r.doctor_name}` : ''}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-800">
-                        {r.priority}
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusIndicator status={r.status} />
-                      </td>
-                    </tr>
-                  ))}
+                  {referrals.map((r) => {
+                    const st = String(r.status || 'REQUESTED').toUpperCase();
+                    const isBusy = updatingRefId === r.referral_id;
+                    return (
+                      <tr key={r.referral_id} className="hover:bg-teal-50/35">
+                        <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-800">
+                          {r.referral_ref}
+                        </td>
+                        <td className="px-4 py-3 font-medium text-slate-900">{r.patient_name}</td>
+                        <td className="px-4 py-3 text-xs text-slate-700">
+                          {r.source_branch_name || `Branch #${r.source_branch_id}`} →{' '}
+                          <strong className="text-teal-800">
+                            {r.target_branch_name || `Branch #${r.target_branch_id}`}
+                          </strong>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-700">
+                          {r.department_name || `Dept #${r.department_id}`}
+                          {r.doctor_name ? ` · ${r.doctor_name}` : ''}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-800">
+                          {r.priority}
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusIndicator status={r.status} />
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {st === 'REQUESTED' && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleUpdateReferralStatus(r, 'ACCEPTED')}
+                                className="rounded-md border border-teal-200 bg-white px-2 py-1 text-xs font-medium text-teal-800 hover:bg-teal-50 disabled:opacity-50"
+                              >
+                                Accept
+                              </button>
+                            )}
+                            {(st === 'REQUESTED' || st === 'ACCEPTED') && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleUpdateReferralStatus(r, 'COMPLETED')}
+                                className="rounded-md border border-emerald-200 bg-white px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                              >
+                                Complete
+                              </button>
+                            )}
+                            {(st === 'REQUESTED' || st === 'ACCEPTED') && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleUpdateReferralStatus(r, 'CANCELLED')}
+                                className="rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                            {(st === 'COMPLETED' || st === 'CANCELLED') && (
+                              <span className="text-xs text-slate-400">Closed</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

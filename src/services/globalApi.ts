@@ -1,4 +1,8 @@
-import { getSelectedBackendMode, getStoredSessionToken } from './apiClient';
+import {
+  getSelectedBackendMode,
+  getStoredSessionToken,
+  recordServedByResponse,
+} from './apiClient';
 import { normalizeOrdsError } from '../utils/rules';
 import type {
   BranchAdminRecord,
@@ -20,16 +24,20 @@ import type {
 
 async function callGlobal<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getStoredSessionToken();
-  const res = await fetch(`/api/global/${path}`, {
+  const requestedMode = getSelectedBackendMode();
+  const method = String(init?.method || 'GET').toUpperCase();
+  const url = `/api/global/${path}`;
+  const res = await fetch(url, {
     ...init,
     credentials: 'include',
     headers: {
       Accept: 'application/json',
-      'X-Backend-Mode': getSelectedBackendMode(),
+      'X-Backend-Mode': requestedMode,
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   });
+  recordServedByResponse(res, requestedMode, method, url);
   const text = await res.text();
   let parsed: unknown = {};
   if (text) {
@@ -78,10 +86,46 @@ export const globalApi = {
     });
   },
 
+  updateCountry(
+    countryId: number,
+    input: {
+      country_name?: string;
+      currency_code?: string;
+      currency_symbol?: string;
+      phone_dial_code?: string;
+      default_timezone?: string;
+      fx_rate_to_inr?: number;
+    },
+  ) {
+    return callGlobal<{ status: string; country_id?: number }>(`countries/${countryId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateCountry(countryId: number) {
+    return callGlobal<{ status: string; country_id?: number }>(`countries/${countryId}`, {
+      method: 'DELETE',
+    });
+  },
+
   createState(input: { country_id: number; state_code: string; state_name: string }) {
     return callGlobal<{ status: string; state_id?: number }>('states', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  updateState(stateId: number, input: { state_name: string }) {
+    return callGlobal<{ status: string; state_id?: number }>(`states/${stateId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateState(stateId: number) {
+    return callGlobal<{ status: string; state_id?: number }>(`states/${stateId}`, {
+      method: 'DELETE',
     });
   },
 
@@ -95,6 +139,19 @@ export const globalApi = {
     return callGlobal<{ status: string; city_id?: number }>('cities', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  updateCity(cityId: number, input: { city_name?: string; timezone_iana?: string }) {
+    return callGlobal<{ status: string; city_id?: number }>(`cities/${cityId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateCity(cityId: number) {
+    return callGlobal<{ status: string; city_id?: number }>(`cities/${cityId}`, {
+      method: 'DELETE',
     });
   },
 
@@ -119,6 +176,37 @@ export const globalApi = {
     return callGlobal<{ status: string; branch_id?: number }>('branches', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  updateBranch(
+    branchId: number,
+    input: {
+      branch_name?: string;
+      state_id?: number;
+      city_id?: number;
+      city?: string;
+      address_line?: string;
+      postal_code?: string;
+      phone?: string;
+      email?: string;
+      timezone_iana?: string;
+      currency_code?: string;
+      branch_tier?: 'FLAGSHIP_HQ' | 'REGIONAL_HUB' | 'CITY_CLINIC';
+      bed_capacity?: number;
+      emergency_24x7?: 'Y' | 'N';
+      telehealth_enabled?: 'Y' | 'N';
+    },
+  ) {
+    return callGlobal<{ status: string; branch_id?: number }>(`branches/${branchId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateBranch(branchId: number) {
+    return callGlobal<{ status: string; branch_id?: number }>(`branches/${branchId}`, {
+      method: 'DELETE',
     });
   },
 
@@ -313,6 +401,27 @@ export const globalApi = {
     });
   },
 
+  updateBranchDepartment(
+    branchDeptId: number,
+    input: {
+      branch_id?: number;
+      is_specialized?: 'Y' | 'N';
+      local_consultation_fee?: number | null;
+      is_active?: 'Y' | 'N';
+    },
+  ) {
+    return callGlobal<{ status: string }>(`branch-departments/${branchDeptId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateBranchDepartment(branchDeptId: number) {
+    return callGlobal<{ status: string }>(`branch-departments/${branchDeptId}`, {
+      method: 'DELETE',
+    });
+  },
+
   assignHqDoctorToBranch(input: {
     doctor_id: number;
     branch_id: number;
@@ -322,6 +431,61 @@ export const globalApi = {
   }) {
     return callGlobal<{ status: string }>('doctor-branches', {
       method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateDoctorBranch(
+    docBranchId: number,
+    input: {
+      branch_id?: number;
+      is_primary_branch?: 'Y' | 'N';
+      local_consultation_fee?: number | null;
+      is_active?: 'Y' | 'N';
+    },
+  ) {
+    return callGlobal<{ status: string }>(`doctor-branches/${docBranchId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateDoctorBranch(docBranchId: number) {
+    return callGlobal<{ status: string }>(`doctor-branches/${docBranchId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getDoctorCredentials(): Promise<Array<Record<string, unknown>>> {
+    return (
+      (await callGlobal<{ items?: Array<Record<string, unknown>> }>('doctor-credentials')).items ??
+      []
+    );
+  },
+
+  upsertDoctorCredential(input: {
+    global_doctor_id: number;
+    portal_email: string;
+    username?: string;
+    portal_status?: 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+  }) {
+    return callGlobal<{ status: string }>('doctor-credentials', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateDoctorCredential(
+    credId: number,
+    input: {
+      portal_email?: string;
+      username?: string;
+      portal_status?: 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+      branch_id?: number;
+    },
+  ) {
+    return callGlobal<{ status: string }>(`doctor-credentials/${credId}`, {
+      method: 'PUT',
       body: JSON.stringify(input),
     });
   },
@@ -345,6 +509,73 @@ export const globalApi = {
     });
   },
 
+  createGlobalSlot(input: {
+    doctor_id?: number;
+    global_doctor_id?: number;
+    branch_id: number;
+    slot_date: string;
+    start_time: string;
+    end_time: string;
+    max_patients_per_slot?: number;
+  }) {
+    return callGlobal<{ status: string; slot_id?: number }>('global-slots', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateGlobalSlot(
+    slotId: number,
+    input: {
+      slot_date?: string;
+      start_time?: string;
+      end_time?: string;
+      max_patients_per_slot?: number;
+    },
+  ) {
+    return callGlobal<{ status: string; slot_id?: number }>(`global-slots/${slotId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deactivateGlobalSlot(slotId: number) {
+    return callGlobal<{ status: string; slot_id?: number }>(`global-slots/${slotId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getGlobalDoctorLeaves(): Promise<Array<Record<string, unknown>>> {
+    return (
+      (await callGlobal<{ items?: Array<Record<string, unknown>> }>('global-doctor-leaves')).items ??
+      []
+    );
+  },
+
+  applyGlobalDoctorLeave(input: {
+    global_doctor_id?: number;
+    doctor_id?: number;
+    start_date: string;
+    end_date: string;
+    leave_reason?: string;
+    requested_by?: string;
+  }) {
+    return callGlobal<{ status: string; leave_id?: number }>('global-doctor-leaves', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  decideGlobalDoctorLeave(
+    leaveId: number,
+    input: { decision: 'APPROVED' | 'REJECTED'; comments?: string; branch_id?: number },
+  ) {
+    return callGlobal<{ status: string }>(`global-doctor-leaves/${leaveId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   async getAppointments(branchId?: number): Promise<GlobalAppointment[]> {
     const qs = branchId ? `?branch_id=${branchId}` : '';
     return (await callGlobal<{ items?: GlobalAppointment[] }>(`appointments${qs}`)).items ?? [];
@@ -360,6 +591,48 @@ export const globalApi = {
     return callGlobal<{ status: string; appointment_id?: number; appointment_ref?: string }>(
       'appointments',
       { method: 'POST', body: JSON.stringify(input) },
+    );
+  },
+
+  bookGlobalSlotDirect(input: {
+    slot_id: number;
+    booking_source?: 'ONLINE' | 'WALK_IN';
+    consultation_mode?: 'ONLINE' | 'FACE_TO_FACE';
+  }) {
+    return callGlobal<{ status: string; appointment_id?: number; appointment_ref?: string }>(
+      'global-appointments',
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+  },
+
+  expireGlobalHoldsDirect() {
+    return callGlobal<{ status: string; expired_count?: number }>(
+      'global-appointments/expire-holds',
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+  },
+
+  payAndConfirmGlobalAppt(
+    appointmentId: number,
+    input: { payment_method: 'UPI' | 'CARD' | 'NET_BANKING' | 'CASH' },
+  ) {
+    return callGlobal<{ status: string; appointment_id?: number }>(
+      `global-appointments/${appointmentId}/pay-and-confirm`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+  },
+
+  cancelGlobalAppt(appointmentId: number, input?: { cancelled_by?: string; reason?: string }) {
+    return callGlobal<{ status: string; appointment_id?: number }>(
+      `global-appointments/${appointmentId}/cancel`,
+      { method: 'POST', body: JSON.stringify(input || {}) },
+    );
+  },
+
+  updateGlobalApptOutcome(appointmentId: number, outcome: 'COMPLETED' | 'NO_SHOW') {
+    return callGlobal<{ status: string; appointment_id?: number }>(
+      `global-appointments/${appointmentId}/outcome`,
+      { method: 'POST', body: JSON.stringify({ outcome }) },
     );
   },
 
@@ -419,6 +692,21 @@ export const globalApi = {
   }) {
     return callGlobal<{ status: string; referral_id?: number; referral_ref?: string }>('referrals', {
       method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateReferral(
+    referralId: number,
+    input: {
+      status?: 'REQUESTED' | 'ACCEPTED' | 'COMPLETED' | 'CANCELLED';
+      priority?: 'ROUTINE' | 'URGENT' | 'EMERGENCY';
+      notes?: string;
+      doctor_id?: number | null;
+    },
+  ) {
+    return callGlobal<{ status: string; referral_id?: number }>(`referrals/${referralId}`, {
+      method: 'PUT',
       body: JSON.stringify(input),
     });
   },

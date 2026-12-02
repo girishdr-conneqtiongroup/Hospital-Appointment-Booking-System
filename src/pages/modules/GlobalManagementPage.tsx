@@ -19,10 +19,14 @@ import type {
   BranchAdminRecord,
   Department,
   Doctor,
+  GlobalBranch,
   GlobalBranchDepartment,
   GlobalBranchDoctor,
+  GlobalCity,
   GlobalConsultationType,
+  GlobalCountry,
   GlobalNetworkPayload,
+  GlobalState,
   RouteKey,
 } from '../../types/opd';
 import { apiClient } from '../../services/apiClient';
@@ -105,12 +109,20 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     | 'assign-hq-doc'
   >(null);
   const [submitting, setSubmitting] = useState(false);
+  const [editingCountry, setEditingCountry] = useState<GlobalCountry | null>(null);
+  const [editingState, setEditingState] = useState<GlobalState | null>(null);
+  const [editingCity, setEditingCity] = useState<GlobalCity | null>(null);
+  const [editingBranch, setEditingBranch] = useState<GlobalBranch | null>(null);
   const [editingDept, setEditingDept] = useState<GlobalBranchDepartment | null>(null);
   const [editingCtype, setEditingCtype] = useState<GlobalConsultationType | null>(null);
   const [editingDoc, setEditingDoc] = useState<GlobalBranchDoctor | null>(null);
   const [editingAdmin, setEditingAdmin] = useState<BranchAdminRecord | null>(null);
   const [deactivateRequest, setDeactivateRequest] = useState<
     | null
+    | { kind: 'country'; item: GlobalCountry }
+    | { kind: 'state'; item: GlobalState }
+    | { kind: 'city'; item: GlobalCity }
+    | { kind: 'branch'; item: GlobalBranch }
     | { kind: 'department'; item: GlobalBranchDepartment }
     | { kind: 'consultation-type'; item: GlobalConsultationType }
     | { kind: 'doctor'; item: GlobalBranchDoctor }
@@ -272,6 +284,10 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
       notify('Only the Super Admin can manage global geography, Branch Admins, or cross-branch assignments.', 'error');
       return;
     }
+    setEditingCountry(null);
+    setEditingState(null);
+    setEditingCity(null);
+    setEditingBranch(null);
     setEditingDept(null);
     setEditingCtype(null);
     setEditingDoc(null);
@@ -380,6 +396,56 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     setCreateModal(modal);
   };
 
+  const openEditCountry = (country: GlobalCountry) => {
+    setEditingCountry(country);
+    setCountryCode(country.country_code);
+    setCountryName(country.country_name);
+    setCurrencyCode(country.currency_code);
+    setCurrencySymbol(country.currency_symbol || country.currency_code);
+    setDialCode(country.phone_dial_code || '+1');
+    setDefaultTz(country.default_timezone || 'UTC');
+    setFxRate(String(country.fx_rate_to_inr ?? 1));
+    setCreateModal('country');
+  };
+
+  const openEditState = (state: GlobalState) => {
+    setEditingState(state);
+    setStCountryId(String(state.country_id));
+    setStateCode(state.state_code);
+    setStateName(state.state_name);
+    setCreateModal('state');
+  };
+
+  const openEditCity = (city: GlobalCity) => {
+    setEditingCity(city);
+    setCtCountryId(String(city.country_id));
+    setCtStateId(String(city.state_id));
+    setCityCode(city.city_code);
+    setCityName(city.city_name);
+    setCityTz(city.timezone_iana || 'UTC');
+    setCreateModal('city');
+  };
+
+  const openEditBranch = (branch: GlobalBranch) => {
+    setEditingBranch(branch);
+    setBrCountryId(String(branch.country_id));
+    setBrStateId(branch.state_id ? String(branch.state_id) : '');
+    setBrCityId(branch.city_id ? String(branch.city_id) : '');
+    setBrCode(branch.branch_code);
+    setBrName(branch.branch_name);
+    setBrAddress(branch.address_line || '');
+    setBrPostal(branch.postal_code || '');
+    setBrPhone(branch.phone || '');
+    setBrEmail(branch.email || '');
+    setBrTz(branch.timezone_iana || 'UTC');
+    setBrCurrency(branch.currency_code || 'INR');
+    setBrTier(branch.branch_tier || 'CITY_CLINIC');
+    setBrBeds(String(branch.bed_capacity ?? 40));
+    setBrEmergency(branch.emergency_24x7 === 'Y' ? 'Y' : 'N');
+    setBrTelehealth(branch.telehealth_enabled === 'N' ? 'N' : 'Y');
+    setCreateModal('branch');
+  };
+
   const openEditDepartment = (dept: GlobalBranchDepartment) => {
     setEditingDept(dept);
     setDeptBranchId(String(dept.branch_id));
@@ -439,21 +505,34 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     }
     setSubmitting(true);
     try {
-      await globalApi.createCountry({
-        country_code: countryCode.trim().toUpperCase(),
-        country_name: countryName.trim(),
-        currency_code: currencyCode.trim().toUpperCase(),
-        currency_symbol: (currencySymbol || currencyCode).trim(),
-        phone_dial_code: dialCode.trim() || '+1',
-        default_timezone: defaultTz.trim() || 'UTC',
-        fx_rate_to_inr: Number(fxRate),
-      });
-      notify(`Added country ${countryName.trim()}`, 'success');
+      if (editingCountry) {
+        await globalApi.updateCountry(editingCountry.country_id, {
+          country_name: countryName.trim(),
+          currency_code: currencyCode.trim().toUpperCase(),
+          currency_symbol: (currencySymbol || currencyCode).trim(),
+          phone_dial_code: dialCode.trim() || '+1',
+          default_timezone: defaultTz.trim() || 'UTC',
+          fx_rate_to_inr: Number(fxRate),
+        });
+        notify(`Updated country ${countryName.trim()}`, 'success');
+      } else {
+        await globalApi.createCountry({
+          country_code: countryCode.trim().toUpperCase(),
+          country_name: countryName.trim(),
+          currency_code: currencyCode.trim().toUpperCase(),
+          currency_symbol: (currencySymbol || currencyCode).trim(),
+          phone_dial_code: dialCode.trim() || '+1',
+          default_timezone: defaultTz.trim() || 'UTC',
+          fx_rate_to_inr: Number(fxRate),
+        });
+        notify(`Added country ${countryName.trim()}`, 'success');
+      }
       setCreateModal(null);
+      setEditingCountry(null);
       setActiveTab('countries');
       await loadData();
     } catch (e2) {
-      notify(e2 instanceof Error ? e2.message : 'Unable to add country', 'error');
+      notify(e2 instanceof Error ? e2.message : 'Unable to save country', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -472,17 +551,25 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     }
     setSubmitting(true);
     try {
-      await globalApi.createState({
-        country_id: Number(stCountryId),
-        state_code: stateCode.trim().toUpperCase(),
-        state_name: stateName.trim(),
-      });
-      notify(`Added state ${stateName.trim()}`, 'success');
+      if (editingState) {
+        await globalApi.updateState(editingState.state_id, {
+          state_name: stateName.trim(),
+        });
+        notify(`Updated state ${stateName.trim()}`, 'success');
+      } else {
+        await globalApi.createState({
+          country_id: Number(stCountryId),
+          state_code: stateCode.trim().toUpperCase(),
+          state_name: stateName.trim(),
+        });
+        notify(`Added state ${stateName.trim()}`, 'success');
+      }
       setCreateModal(null);
+      setEditingState(null);
       setActiveTab('states');
       await loadData();
     } catch (e2) {
-      notify(e2 instanceof Error ? e2.message : 'Unable to add state', 'error');
+      notify(e2 instanceof Error ? e2.message : 'Unable to save state', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -502,19 +589,28 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     }
     setSubmitting(true);
     try {
-      await globalApi.createCity({
-        country_id: Number(ctCountryId),
-        state_id: Number(ctStateId),
-        city_code: cityCode.trim().toUpperCase(),
-        city_name: cityName.trim(),
-        timezone_iana: cityTz.trim() || 'UTC',
-      });
-      notify(`Added city ${cityName.trim()}`, 'success');
+      if (editingCity) {
+        await globalApi.updateCity(editingCity.city_id, {
+          city_name: cityName.trim(),
+          timezone_iana: cityTz.trim() || 'UTC',
+        });
+        notify(`Updated city ${cityName.trim()}`, 'success');
+      } else {
+        await globalApi.createCity({
+          country_id: Number(ctCountryId),
+          state_id: Number(ctStateId),
+          city_code: cityCode.trim().toUpperCase(),
+          city_name: cityName.trim(),
+          timezone_iana: cityTz.trim() || 'UTC',
+        });
+        notify(`Added city ${cityName.trim()}`, 'success');
+      }
       setCreateModal(null);
+      setEditingCity(null);
       setActiveTab('cities');
       await loadData();
     } catch (e2) {
-      notify(e2 instanceof Error ? e2.message : 'Unable to add city', 'error');
+      notify(e2 instanceof Error ? e2.message : 'Unable to save city', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -523,45 +619,73 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
   const handleSubmitBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     const selectedCityObj = cities.find((c) => String(c.city_id) === brCityId);
-    const cityText = selectedCityObj?.city_name || '';
-    const err = validateCreateBranchPayload({
-      country_id: brCountryId,
-      state_id: brStateId,
-      city_id: brCityId,
-      branch_code: brCode,
-      branch_name: brName,
-      city: cityText,
-    });
-    if (err) {
-      notify(err, 'error');
-      return;
+    const cityText = selectedCityObj?.city_name || editingBranch?.city || '';
+    if (editingBranch) {
+      if (!brName.trim()) {
+        notify('Branch name is required.', 'error');
+        return;
+      }
+    } else {
+      const err = validateCreateBranchPayload({
+        country_id: brCountryId,
+        state_id: brStateId,
+        city_id: brCityId,
+        branch_code: brCode,
+        branch_name: brName,
+        city: cityText,
+      });
+      if (err) {
+        notify(err, 'error');
+        return;
+      }
     }
     setSubmitting(true);
     try {
-      await globalApi.createBranch({
-        country_id: Number(brCountryId),
-        state_id: Number(brStateId),
-        city_id: Number(brCityId),
-        branch_code: brCode.trim().toUpperCase(),
-        branch_name: brName.trim(),
-        city: cityText,
-        address_line: brAddress.trim(),
-        postal_code: brPostal.trim(),
-        phone: brPhone.trim(),
-        email: brEmail.trim(),
-        timezone_iana: brTz.trim() || selectedCityObj?.timezone_iana || 'UTC',
-        currency_code: brCurrency.trim().toUpperCase() || 'USD',
-        branch_tier: brTier,
-        bed_capacity: Number(brBeds) || 40,
-        emergency_24x7: brEmergency,
-        telehealth_enabled: brTelehealth,
-      });
-      notify(`Commissioned branch ${brName.trim()}`, 'success');
+      if (editingBranch) {
+        await globalApi.updateBranch(editingBranch.branch_id, {
+          branch_name: brName.trim(),
+          ...(brStateId ? { state_id: Number(brStateId) } : {}),
+          ...(brCityId ? { city_id: Number(brCityId) } : {}),
+          city: cityText,
+          address_line: brAddress.trim(),
+          postal_code: brPostal.trim(),
+          phone: brPhone.trim(),
+          email: brEmail.trim(),
+          timezone_iana: brTz.trim() || selectedCityObj?.timezone_iana || 'UTC',
+          currency_code: brCurrency.trim().toUpperCase() || 'USD',
+          branch_tier: brTier,
+          bed_capacity: Number(brBeds) || 40,
+          emergency_24x7: brEmergency,
+          telehealth_enabled: brTelehealth,
+        });
+        notify(`Updated branch ${brName.trim()}`, 'success');
+      } else {
+        await globalApi.createBranch({
+          country_id: Number(brCountryId),
+          state_id: Number(brStateId),
+          city_id: Number(brCityId),
+          branch_code: brCode.trim().toUpperCase(),
+          branch_name: brName.trim(),
+          city: cityText,
+          address_line: brAddress.trim(),
+          postal_code: brPostal.trim(),
+          phone: brPhone.trim(),
+          email: brEmail.trim(),
+          timezone_iana: brTz.trim() || selectedCityObj?.timezone_iana || 'UTC',
+          currency_code: brCurrency.trim().toUpperCase() || 'USD',
+          branch_tier: brTier,
+          bed_capacity: Number(brBeds) || 40,
+          emergency_24x7: brEmergency,
+          telehealth_enabled: brTelehealth,
+        });
+        notify(`Commissioned branch ${brName.trim()}`, 'success');
+      }
       setCreateModal(null);
+      setEditingBranch(null);
       setActiveTab('branches');
       await loadData();
     } catch (e2) {
-      notify(e2 instanceof Error ? e2.message : 'Unable to create branch', 'error');
+      notify(e2 instanceof Error ? e2.message : 'Unable to save branch', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -806,7 +930,19 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
     if (!deactivateRequest) return;
     setDeactivating(true);
     try {
-      if (deactivateRequest.kind === 'department') {
+      if (deactivateRequest.kind === 'country') {
+        await globalApi.deactivateCountry(deactivateRequest.item.country_id);
+        notify(`Deactivated country ${deactivateRequest.item.country_name}`, 'success');
+      } else if (deactivateRequest.kind === 'state') {
+        await globalApi.deactivateState(deactivateRequest.item.state_id);
+        notify(`Deactivated state ${deactivateRequest.item.state_name}`, 'success');
+      } else if (deactivateRequest.kind === 'city') {
+        await globalApi.deactivateCity(deactivateRequest.item.city_id);
+        notify(`Deactivated city ${deactivateRequest.item.city_name}`, 'success');
+      } else if (deactivateRequest.kind === 'branch') {
+        await globalApi.deactivateBranch(deactivateRequest.item.branch_id);
+        notify(`Deactivated branch ${deactivateRequest.item.branch_name}`, 'success');
+      } else if (deactivateRequest.kind === 'department') {
         await globalApi.deactivateGlobalDepartment(
           deactivateRequest.item.global_dept_id,
           deactivateRequest.item.branch_id,
@@ -1295,6 +1431,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                   <th className="px-4 py-3">Dial Code</th>
                   <th className="px-4 py-3">Default Timezone</th>
                   <th className="px-4 py-3 text-right">FX Rate to INR</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
@@ -1325,6 +1462,28 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800">
                       {c.fx_rate_to_inr}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditCountry(c)}
+                          aria-label={`Edit ${c.country_name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeactivateRequest({ kind: 'country', item: c })}
+                          aria-label={`Deactivate ${c.country_name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Deactivate</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1357,6 +1516,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                   <th className="px-4 py-3">State Code</th>
                   <th className="px-4 py-3">Country</th>
                   <th className="px-4 py-3 text-right">Cities</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
@@ -1369,6 +1529,28 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-xs text-slate-700">
                       {cities.filter((ct) => Number(ct.state_id) === Number(s.state_id)).length}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditState(s)}
+                          aria-label={`Edit ${s.state_name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeactivateRequest({ kind: 'state', item: s })}
+                          aria-label={`Deactivate ${s.state_name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Deactivate</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1402,6 +1584,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                   <th className="px-4 py-3">State / Region</th>
                   <th className="px-4 py-3">Country</th>
                   <th className="px-4 py-3">Timezone</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1413,6 +1596,28 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                     <td className="px-4 py-3 text-slate-700">{ct.country_code}</td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-600">
                       {ct.timezone_iana}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditCity(ct)}
+                          aria-label={`Edit ${ct.city_name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeactivateRequest({ kind: 'city', item: ct })}
+                          aria-label={`Deactivate ${ct.city_name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Deactivate</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1446,6 +1651,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                   <th className="px-4 py-3">Tier &amp; Capacity</th>
                   <th className="px-4 py-3">Currency / TZ</th>
                   <th className="px-4 py-3 text-right">Depts / Doctors</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
@@ -1496,6 +1702,30 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                       <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-teal-800 whitespace-nowrap">
                         {deptCnt} depts · {docCnt} docs
                         {b.is_headquarters === 'Y' && globalDeptCnt === 0 ? ' (HQ)' : ''}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditBranch(b)}
+                            aria-label={`Edit ${b.branch_name}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Pencil className="h-3 w-3" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+                          {b.is_headquarters !== 'Y' && (
+                            <button
+                              type="button"
+                              onClick={() => setDeactivateRequest({ kind: 'branch', item: b })}
+                              aria-label={`Deactivate ${b.branch_name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              <span>Deactivate</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1922,11 +2152,14 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
         </section>
       )}
 
-      {/* Modal: Add Country */}
+      {/* Modal: Add / Edit Country */}
       <Modal
         open={createModal === 'country'}
-        onClose={() => setCreateModal(null)}
-        title="Add Country to Global CarePulse"
+        onClose={() => {
+          setCreateModal(null);
+          setEditingCountry(null);
+        }}
+        title={editingCountry ? 'Edit Country Configuration' : 'Add Country to Global CarePulse'}
       >
         <form onSubmit={handleSubmitCountry} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
@@ -1934,10 +2167,11 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">Country Code</label>
               <input
                 required
+                disabled={Boolean(editingCountry)}
                 value={countryCode}
                 onChange={(e) => setCountryCode(e.target.value)}
                 placeholder="JP, DE, AU"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase disabled:bg-slate-100 disabled:text-slate-600"
               />
             </div>
             <div>
@@ -2006,7 +2240,10 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setCreateModal(null)}
+              onClick={() => {
+                setCreateModal(null);
+                setEditingCountry(null);
+              }}
               className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
             >
               Cancel
@@ -2016,25 +2253,29 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               disabled={submitting}
               className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
             >
-              {submitting ? 'Saving...' : 'Save Country'}
+              {submitting ? 'Saving...' : editingCountry ? 'Update Country' : 'Save Country'}
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* Modal: Add State */}
+      {/* Modal: Add / Edit State */}
       <Modal
         open={createModal === 'state'}
-        onClose={() => setCreateModal(null)}
-        title="Add State / Region"
+        onClose={() => {
+          setCreateModal(null);
+          setEditingState(null);
+        }}
+        title={editingState ? 'Edit State / Region' : 'Add State / Region'}
       >
         <form onSubmit={handleSubmitState} className="space-y-3">
           <div>
             <label className="block text-xs font-semibold text-slate-700">Country</label>
             <select
               value={stCountryId}
+              disabled={Boolean(editingState)}
               onChange={(e) => setStCountryId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-600"
             >
               {countries.map((c) => (
                 <option key={c.country_id} value={String(c.country_id)}>
@@ -2048,10 +2289,11 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">State Code</label>
               <input
                 required
+                disabled={Boolean(editingState)}
                 value={stateCode}
                 onChange={(e) => setStateCode(e.target.value)}
                 placeholder="TG, KL, TX"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase disabled:bg-slate-100 disabled:text-slate-600"
               />
             </div>
             <div>
@@ -2068,7 +2310,10 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setCreateModal(null)}
+              onClick={() => {
+                setCreateModal(null);
+                setEditingState(null);
+              }}
               className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
             >
               Cancel
@@ -2078,17 +2323,20 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               disabled={submitting}
               className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
             >
-              {submitting ? 'Saving...' : 'Save State'}
+              {submitting ? 'Saving...' : editingState ? 'Update State' : 'Save State'}
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* Modal: Add City */}
+      {/* Modal: Add / Edit City */}
       <Modal
         open={createModal === 'city'}
-        onClose={() => setCreateModal(null)}
-        title="Add City"
+        onClose={() => {
+          setCreateModal(null);
+          setEditingCity(null);
+        }}
+        title={editingCity ? 'Edit City' : 'Add City'}
       >
         <form onSubmit={handleSubmitCity} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
@@ -2096,6 +2344,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">Country</label>
               <select
                 value={ctCountryId}
+                disabled={Boolean(editingCity)}
                 onChange={(e) => {
                   const cid = e.target.value;
                   setCtCountryId(cid);
@@ -2104,7 +2353,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                   const cObj = countries.find((c) => String(c.country_id) === cid);
                   if (cObj) setCityTz(cObj.default_timezone);
                 }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-600"
               >
                 {countries.map((c) => (
                   <option key={c.country_id} value={String(c.country_id)}>
@@ -2117,8 +2366,9 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">State / Region</label>
               <select
                 value={ctStateId}
+                disabled={Boolean(editingCity)}
                 onChange={(e) => setCtStateId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-600"
               >
                 {filterStatesByCountry(states, ctCountryId).map((s) => (
                   <option key={s.state_id} value={String(s.state_id)}>
@@ -2133,10 +2383,11 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">City Code</label>
               <input
                 required
+                disabled={Boolean(editingCity)}
                 value={cityCode}
                 onChange={(e) => setCityCode(e.target.value)}
                 placeholder="HYD"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase disabled:bg-slate-100 disabled:text-slate-600"
               />
             </div>
             <div>
@@ -2162,7 +2413,10 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setCreateModal(null)}
+              onClick={() => {
+                setCreateModal(null);
+                setEditingCity(null);
+              }}
               className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
             >
               Cancel
@@ -2172,17 +2426,20 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               disabled={submitting}
               className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
             >
-              {submitting ? 'Saving...' : 'Save City'}
+              {submitting ? 'Saving...' : editingCity ? 'Update City' : 'Save City'}
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* Modal: Add Hospital Branch */}
+      {/* Modal: Add / Edit Hospital Branch */}
       <Modal
         open={createModal === 'branch'}
-        onClose={() => setCreateModal(null)}
-        title="Commission New Hospital Branch"
+        onClose={() => {
+          setCreateModal(null);
+          setEditingBranch(null);
+        }}
+        title={editingBranch ? 'Edit Hospital Branch' : 'Commission New Hospital Branch'}
         maxWidth="xl"
       >
         <form onSubmit={handleSubmitBranch} className="space-y-3">
@@ -2191,6 +2448,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">Country</label>
               <select
                 value={brCountryId}
+                disabled={Boolean(editingBranch)}
                 onChange={(e) => {
                   const cid = e.target.value;
                   setBrCountryId(cid);
@@ -2206,7 +2464,7 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
                     setBrTz(nextCities[0]?.timezone_iana || cObj.default_timezone);
                   }
                 }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-600"
               >
                 {countries.map((c) => (
                   <option key={c.country_id} value={String(c.country_id)}>
@@ -2267,10 +2525,11 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               <label className="block text-xs font-semibold text-slate-700">Branch Code</label>
               <input
                 required
+                disabled={Boolean(editingBranch)}
                 value={brCode}
                 onChange={(e) => setBrCode(e.target.value)}
                 placeholder="IN-BLR-JAY"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase disabled:bg-slate-100 disabled:text-slate-600"
               />
             </div>
             <div className="sm:col-span-2">
@@ -2394,7 +2653,10 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setCreateModal(null)}
+              onClick={() => {
+                setCreateModal(null);
+                setEditingBranch(null);
+              }}
               className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"
             >
               Cancel
@@ -2404,7 +2666,11 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
               disabled={submitting}
               className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
             >
-              {submitting ? 'Commissioning...' : 'Create Branch'}
+              {submitting
+                ? 'Saving...'
+                : editingBranch
+                  ? 'Save Branch'
+                  : 'Create Branch'}
             </button>
           </div>
         </form>
@@ -3074,13 +3340,21 @@ export function GlobalManagementPage({ onNavigate }: GlobalManagementPageProps) 
         title="Confirm Deactivation"
         description={
           deactivateRequest
-            ? deactivateRequest.kind === 'department'
-              ? `Deactivate department "${deactivateRequest.item.department_name}" in ${deactivateRequest.item.branch_name}?`
-              : deactivateRequest.kind === 'consultation-type'
-                ? `Deactivate consultation type "${deactivateRequest.item.consultation_type_name}" in ${deactivateRequest.item.branch_name}?`
-                : deactivateRequest.kind === 'doctor'
-                  ? `Deactivate Dr. ${deactivateRequest.item.first_name} ${deactivateRequest.item.last_name} in ${deactivateRequest.item.branch_name}?`
-                  : `Deactivate Branch Administrator ${deactivateRequest.item.full_name} (${deactivateRequest.item.portal_email})?`
+            ? deactivateRequest.kind === 'country'
+              ? `Deactivate country "${deactivateRequest.item.country_name}" (${deactivateRequest.item.country_code})?`
+              : deactivateRequest.kind === 'state'
+                ? `Deactivate state "${deactivateRequest.item.state_name}" (${deactivateRequest.item.state_code})?`
+                : deactivateRequest.kind === 'city'
+                  ? `Deactivate city "${deactivateRequest.item.city_name}" (${deactivateRequest.item.city_code})?`
+                  : deactivateRequest.kind === 'branch'
+                    ? `Deactivate hospital branch "${deactivateRequest.item.branch_name}" (${deactivateRequest.item.branch_code})?`
+                    : deactivateRequest.kind === 'department'
+                      ? `Deactivate department "${deactivateRequest.item.department_name}" in ${deactivateRequest.item.branch_name}?`
+                      : deactivateRequest.kind === 'consultation-type'
+                        ? `Deactivate consultation type "${deactivateRequest.item.consultation_type_name}" in ${deactivateRequest.item.branch_name}?`
+                        : deactivateRequest.kind === 'doctor'
+                          ? `Deactivate Dr. ${deactivateRequest.item.first_name} ${deactivateRequest.item.last_name} in ${deactivateRequest.item.branch_name}?`
+                          : `Deactivate Branch Administrator ${deactivateRequest.item.full_name} (${deactivateRequest.item.portal_email})?`
             : ''
         }
         confirmLabel="Deactivate"

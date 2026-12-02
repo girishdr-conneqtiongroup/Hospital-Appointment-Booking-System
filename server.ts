@@ -208,6 +208,7 @@ import {
   sanitizeEnvValue,
   type BackendMode,
   type OicPhaseId,
+  type RoutingScope,
   type ServedBy,
 } from './src/utils/backendRouter.ts';
 
@@ -246,9 +247,13 @@ function readBackendState(): PersistedBackendState {
       };
       const parsedMode = normalizeBackendMode(raw.mode, OIC_CONFIGURED, defaultMode);
       const parsedPhases = normalizeEnabledPhases(raw.oic_phases);
+      const upgradedPhases: OicPhaseId[] =
+        parsedPhases.length === 5 && !parsedPhases.includes('phase6')
+          ? [...parsedPhases, 'phase6']
+          : parsedPhases;
       return {
         mode: parsedMode,
-        oic_phases: parsedPhases.length > 0 ? parsedPhases : [...ALL_OIC_PHASES],
+        oic_phases: upgradedPhases.length > 0 ? upgradedPhases : [...ALL_OIC_PHASES],
       };
     }
   } catch {
@@ -423,6 +428,7 @@ async function resolveUpstreamTarget(
   endpoint: string,
   method = 'GET',
   forceRefreshToken = false,
+  options?: { scope?: RoutingScope; ordsBaseUrlOverride?: string },
 ): Promise<{
   servedBy: ServedBy;
   backend: ServedBy;
@@ -438,9 +444,10 @@ async function resolveUpstreamTarget(
     method,
     endpoint,
     oicConfigured: OIC_CONFIGURED,
-    ordsBaseUrl: ORDS_BASE_URL,
+    ordsBaseUrl: options?.ordsBaseUrlOverride || ORDS_BASE_URL,
     oicBaseUrl: OIC_BASE_URL,
     enabledPhases: backendState.oic_phases,
+    scope: options?.scope ?? 'CORE',
   });
 
   const headers: Record<string, string> = {};
@@ -618,12 +625,14 @@ function clearSessionCookie(req: Request, res: Response): void {
 async function fetchUpstreamWithRetry(
   endpoint: string,
   init?: RequestInit,
+  options?: { scope?: RoutingScope; ordsBaseUrlOverride?: string },
 ): Promise<{
   response: globalThis.Response;
   target: Awaited<ReturnType<typeof resolveUpstreamTarget>>;
 }> {
   const method = String(init?.method || 'GET').toUpperCase();
-  let target = await resolveUpstreamTarget(endpoint, method, false);
+  const scope = options?.scope ?? 'CORE';
+  let target = await resolveUpstreamTarget(endpoint, method, false, options);
   let body = init?.body;
 
   if (
@@ -635,7 +644,9 @@ async function fetchUpstreamWithRetry(
   ) {
     try {
       const parsedBody = JSON.parse(body);
-      body = JSON.stringify(normalizeOicMutationPayload(method, endpoint, parsedBody));
+      body = JSON.stringify(
+        normalizeOicMutationPayload(method, endpoint, parsedBody, 'SYSTEM', scope),
+      );
     } catch {
       // Keep original body if non-JSON
     }
@@ -669,7 +680,7 @@ async function fetchUpstreamWithRetry(
   let response = await fetchWithTimeout(target);
 
   if (response.status === 401 && target.servedBy === 'OIC' && OIC_OAUTH_CONFIGURED) {
-    target = await resolveUpstreamTarget(endpoint, method, true);
+    target = await resolveUpstreamTarget(endpoint, method, true, options);
     response = await fetchWithTimeout(target);
   }
 
@@ -692,6 +703,37 @@ async function fetchOrdsJson<T>(endpoint: string, init?: RequestInit): Promise<T
     const label = target.servedBy;
     const err = new Error(normalizeOrdsError(parsed, `${label} returned HTTP ${response.status}`));
     (err as Error & { statusCode?: number }).statusCode = response.status;
+    throw err;
+  }
+  return parsed as T;
+}
+
+async function fetchGlobalUpstreamJson<T>(endpoint: string, init?: RequestInit): Promise<T> {
+  const globalBaseUrl = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
+  const { response, target } = await fetchUpstreamWithRetry(endpoint, init, {
+    scope: 'GLOBAL',
+    ordsBaseUrlOverride: globalBaseUrl,
+  });
+  const text = await response.text();
+  let parsed: unknown = {};
+  if (text.trim()) {
+    try {
+      parsed = normalizeBackendPayload(JSON.parse(text));
+    } catch {
+      parsed = { message: text };
+    }
+  }
+  if (!response.ok) {
+    const label = target.servedBy;
+    const err = new Error(normalizeOrdsError(parsed, `${label} returned HTTP ${response.status}`));
+    (err as Error & { statusCode?: number }).statusCode = response.status;
+    throw err;
+  }
+  if (String((parsed as { status?: string })?.status || '').toLowerCase() === 'error') {
+    const err = new Error(
+      normalizeOrdsError(parsed, `Global ${target.servedBy} returned an error`),
+    );
+    (err as Error & { statusCode?: number }).statusCode = 400;
     throw err;
   }
   return parsed as T;
@@ -4722,25 +4764,24 @@ async function startServer() {
 
           let newSlotId = globalStore.global_slots.reduce((m, s) => Math.max(m, s.slot_id || 90000), 90000) + 1;
           try {
-            const ordsRes = await fetch(`${globalOrdsBase}/global-slots`, {
-              method: 'POST',
-              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                branch_id: globalBranchId,
-                global_doctor_id: targetDoctorId,
-                slot_date: reqSlot.slot_date,
-                start_time: reqSlot.start_time,
-                end_time: reqSlot.end_time,
-                max_patients_per_slot: reqSlot.max_patients_per_slot || 1,
-                confirmed_by_doctor: 'Y',
-              }),
-              signal: AbortSignal.timeout(8_000),
-            });
-            if (ordsRes.ok) {
-              const ordsBody = (await ordsRes.json().catch(() => ({}))) as { slot_id?: number; id?: number };
-              if (ordsBody.slot_id || ordsBody.id) {
-                newSlotId = Number(ordsBody.slot_id || ordsBody.id);
-              }
+            const ordsBody = await fetchGlobalUpstreamJson<{ slot_id?: number; id?: number }>(
+              'global-slots',
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  branch_id: globalBranchId,
+                  global_doctor_id: targetDoctorId,
+                  slot_date: reqSlot.slot_date,
+                  start_time: reqSlot.start_time,
+                  end_time: reqSlot.end_time,
+                  max_patients_per_slot: reqSlot.max_patients_per_slot || 1,
+                  confirmed_by_doctor: 'Y',
+                }),
+                signal: AbortSignal.timeout(8_000),
+              },
+            );
+            if (ordsBody?.slot_id || ordsBody?.id) {
+              newSlotId = Number(ordsBody.slot_id || ordsBody.id);
             }
           } catch {
             // Persist in global sidecar store seamlessly
@@ -4968,25 +5009,24 @@ async function startServer() {
 
           let newSlotId = globalStore.global_slots.reduce((m, s) => Math.max(m, s.slot_id || 90000), 90000) + 1;
           try {
-            const ordsRes = await fetch(`${globalOrdsBase}/global-slots`, {
-              method: 'POST',
-              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                branch_id: globalBranchId,
-                global_doctor_id: targetDoctorId,
-                slot_date: wDate,
-                start_time: w.start_time,
-                end_time: w.end_time,
-                max_patients_per_slot: 1,
-                confirmed_by_doctor: 'Y',
-              }),
-              signal: AbortSignal.timeout(8_000),
-            });
-            if (ordsRes.ok) {
-              const ordsBody = (await ordsRes.json().catch(() => ({}))) as { slot_id?: number; id?: number };
-              if (ordsBody.slot_id || ordsBody.id) {
-                newSlotId = Number(ordsBody.slot_id || ordsBody.id);
-              }
+            const ordsBody = await fetchGlobalUpstreamJson<{ slot_id?: number; id?: number }>(
+              'global-slots',
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  branch_id: globalBranchId,
+                  global_doctor_id: targetDoctorId,
+                  slot_date: wDate,
+                  start_time: w.start_time,
+                  end_time: w.end_time,
+                  max_patients_per_slot: 1,
+                  confirmed_by_doctor: 'Y',
+                }),
+                signal: AbortSignal.timeout(8_000),
+              },
+            );
+            if (ordsBody?.slot_id || ordsBody?.id) {
+              newSlotId = Number(ordsBody.slot_id || ordsBody.id);
             }
           } catch {
             // Persist in global sidecar store cleanly
@@ -5252,24 +5292,30 @@ async function startServer() {
         });
         trackNextHoldExpiry(rawAppts, globalStore.global_appointments);
 
-        const globalOrdsBase = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
-        void fetch(`${globalOrdsBase}/payments`, {
+        await fetchGlobalUpstreamJson(`global-appointments/${apptId}/pay-and-confirm`, {
           method: 'POST',
-          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            branch_id: targetGlobalAppt.branch_id,
-            appointment_id: apptId,
-            appointment_ref: targetGlobalAppt.appointment_ref,
-            local_amount: localAmount,
-            currency_code: currCode,
-            fx_rate_applied: fxRate,
-            inr_equivalent: inrEquiv,
-            payment_method: paymentMethod,
-            payment_ref: paymentRef,
-            status: 'SUCCESS',
-          }),
+          body: JSON.stringify({ payment_method: paymentMethod, amount: localAmount }),
           signal: AbortSignal.timeout(8_000),
-        }).catch(() => null);
+        })
+          .catch(() =>
+            fetchGlobalUpstreamJson('payments', {
+              method: 'POST',
+              body: JSON.stringify({
+                branch_id: targetGlobalAppt.branch_id,
+                appointment_id: apptId,
+                appointment_ref: targetGlobalAppt.appointment_ref,
+                local_amount: localAmount,
+                currency_code: currCode,
+                fx_rate_applied: fxRate,
+                inr_equivalent: inrEquiv,
+                payment_method: paymentMethod,
+                payment_ref: paymentRef,
+                status: 'SUCCESS',
+              }),
+              signal: AbortSignal.timeout(8_000),
+            }),
+          )
+          .catch(() => null);
 
         recordRbacAuditLog({
           actor_user_id: user.user_id,
@@ -5872,28 +5918,27 @@ async function startServer() {
             linkedDoctorId = matchedDoc.doctor_id;
           }
         } else {
-          const globalBaseUrl = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
-          const remoteGDoc = await fetch(`${globalBaseUrl}/global-doctors`, {
-            method: 'POST',
-            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              branch_id: Number(effectiveBranchId),
-              global_dept_id: Number(deptSelection),
-              first_name: firstName,
-              last_name: lastName,
-              specialization: specStr,
-              local_consultation_fee: feeNum,
-              currency_code: targetBranch?.currency_code || 'INR',
-              tele_consult_flag: teleFlag,
-              employment_type: empType,
-              actor_role: actor.role,
-              actor_branch_id: actor.branch_id ?? null,
-              actor_name: actor.full_name,
-            }),
-            signal: AbortSignal.timeout(10_000),
-          })
-            .then((r) => (r.ok ? (r.json() as Promise<{ global_doctor_id?: number }>) : null))
-            .catch(() => null);
+          const remoteGDoc = await fetchGlobalUpstreamJson<{ global_doctor_id?: number }>(
+            'global-doctors',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                branch_id: Number(effectiveBranchId),
+                global_dept_id: Number(deptSelection),
+                first_name: firstName,
+                last_name: lastName,
+                specialization: specStr,
+                local_consultation_fee: feeNum,
+                currency_code: targetBranch?.currency_code || 'INR',
+                tele_consult_flag: teleFlag,
+                employment_type: empType,
+                actor_role: actor.role,
+                actor_branch_id: actor.branch_id ?? null,
+                actor_name: actor.full_name,
+              }),
+              signal: AbortSignal.timeout(10_000),
+            },
+          ).catch(() => null);
 
           if (remoteGDoc?.global_doctor_id) {
             linkedDoctorId = Number(remoteGDoc.global_doctor_id);
@@ -5964,25 +6009,24 @@ async function startServer() {
       writeRbacStore(store);
 
       if (requestedRole === 'ADMIN') {
-        const globalBaseUrl = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
-        const remoteBa = await fetch(`${globalBaseUrl}/branch-admins`, {
-          method: 'POST',
-          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            branch_id: targetBranch?.branch_id ?? effectiveBranchId,
-            full_name: formattedName,
-            portal_email: email,
-            username: usernameSlug,
-            phone_number: phoneNumber,
-            created_by: actor.full_name,
-            actor_role: actor.role,
-            actor_branch_id: actor.branch_id ?? null,
-            actor_name: actor.full_name,
-          }),
-          signal: AbortSignal.timeout(8_000),
-        })
-          .then((r) => (r.ok ? (r.json() as Promise<{ branch_admin_id?: number }>) : null))
-          .catch(() => null);
+        const remoteBa = await fetchGlobalUpstreamJson<{ branch_admin_id?: number }>(
+          'branch-admins',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              branch_id: targetBranch?.branch_id ?? effectiveBranchId,
+              full_name: formattedName,
+              portal_email: email,
+              username: usernameSlug,
+              phone_number: phoneNumber,
+              created_by: actor.full_name,
+              actor_role: actor.role,
+              actor_branch_id: actor.branch_id ?? null,
+              actor_name: actor.full_name,
+            }),
+            signal: AbortSignal.timeout(8_000),
+          },
+        ).catch(() => null);
         upsertBranchAdmin({
           ...(remoteBa?.branch_admin_id ? { branch_admin_id: Number(remoteBa.branch_admin_id) } : {}),
           user_id: nextId,
@@ -7698,27 +7742,33 @@ async function startServer() {
               status: 'AVAILABLE' as const,
               confirmed_by_doctor: 'Y' as const,
             };
+            let effectiveSlotId = newSlotId;
+            const upstreamSlot = await fetchGlobalUpstreamJson<{ slot_id?: number; id?: number }>(
+              'global-slots',
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  branch_id: gBranchId,
+                  global_doctor_id: effectiveDocId,
+                  slot_date: slotDate,
+                  start_time: startTime,
+                  end_time: endTime,
+                  max_patients_per_slot: Number(req.body?.max_patients_per_slot || 1),
+                  confirmed_by_doctor: 'Y',
+                }),
+                signal: AbortSignal.timeout(8_000),
+              },
+            ).catch(() => null);
+            if (upstreamSlot?.slot_id || upstreamSlot?.id) {
+              effectiveSlotId = Number(upstreamSlot.slot_id || upstreamSlot.id);
+              newGlobalSlot.slot_id = effectiveSlotId;
+            }
             globalStore.global_slots.push(newGlobalSlot);
             writeGlobalSidecarStore(globalStore);
             recordOpenedSlotKey(effectiveDocId, slotDate, startTime);
-            const globalOrdsBase = deriveGlobalOrdsBaseUrl(ORDS_BASE_URL);
-            void fetch(`${globalOrdsBase}/global-slots`, {
-              method: 'POST',
-              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                branch_id: gBranchId,
-                global_doctor_id: effectiveDocId,
-                slot_date: slotDate,
-                start_time: startTime,
-                end_time: endTime,
-                max_patients_per_slot: Number(req.body?.max_patients_per_slot || 1),
-                confirmed_by_doctor: 'Y',
-              }),
-              signal: AbortSignal.timeout(8_000),
-            }).catch(() => null);
             res.status(201).json({
               status: 'success',
-              slot_id: newSlotId,
+              slot_id: effectiveSlotId,
               message: `Slot ${startTime}-${endTime} on ${slotDate} opened for Dr. ${globalDoc?.first_name || ''} ${globalDoc?.last_name || ''}`.trim(),
             });
             return;
@@ -8275,6 +8325,15 @@ async function startServer() {
           writeGlobalSidecarStore(globalStore);
           trackNextHoldExpiry([], globalStore.global_appointments);
 
+          await fetchGlobalUpstreamJson(`global-appointments/${apptId}/cancel`, {
+            method: 'POST',
+            body: JSON.stringify({
+              cancelled_by: user.role,
+              reason: String(req.body?.reason || 'Cancelled via portal'),
+            }),
+            signal: AbortSignal.timeout(8_000),
+          }).catch(() => null);
+
           recordRbacAuditLog({
             actor_user_id: user.user_id,
             actor_name: user.full_name,
@@ -8385,6 +8444,11 @@ async function startServer() {
     let pendingGlobalExpiredCount = 0;
     if (subPath === 'appointments/expire-holds' && method === 'POST') {
       pendingGlobalExpiredCount = expireOverdueGlobalHolds(user);
+      await fetchGlobalUpstreamJson('global-appointments/expire-holds', {
+        method: 'POST',
+        body: '{}',
+        signal: AbortSignal.timeout(8_000),
+      }).catch(() => null);
       const currentAppts = await fetchOrdsItems<Appointment>('appointments').catch(
         () => [] as Appointment[],
       );
@@ -8457,6 +8521,11 @@ async function startServer() {
           requestedOutcome,
           user.full_name,
         );
+        await fetchGlobalUpstreamJson(`global-appointments/${apptId}/outcome`, {
+          method: 'POST',
+          body: JSON.stringify({ outcome: requestedOutcome }),
+          signal: AbortSignal.timeout(8_000),
+        }).catch(() => null);
         recordRbacAuditLog({
           actor_user_id: user.user_id,
           actor_name: user.full_name,
@@ -9577,6 +9646,7 @@ async function startServer() {
   registerGlobalRoutes(app, {
     requireAuth,
     ordsBaseUrl: ORDS_BASE_URL,
+    fetchGlobalUpstreamJson,
     filterConfirmedSlots,
     recordOpenedSlotKey,
     fetchSlotTemplatesSafe,
