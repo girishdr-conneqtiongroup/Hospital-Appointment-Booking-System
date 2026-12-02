@@ -20,7 +20,8 @@
     "leave-resp-121-APPROVED",
     "leave-resp-101-REJECTED",
     "leave-resp-81-APPROVED",
-    "leave-resp-261-APPROVED"
+    "leave-resp-261-APPROVED",
+    "doc-appt-441-CONFIRMED"
   ],
   "DOCTOR:21": [
     "leave-resp-241-APPROVED"
@@ -30,5 +31,33 @@
   ],
   "DOCTOR_EMAIL:priya@hospital.com": [
     "leave-resp-241-APPROVED"
+  ],
+  "DOCTOR_ID:46": [
+    "leave-resp-221-REJECTED",
+    "leave-resp-201-APPROVED",
+    "leave-resp-181-REJECTED",
+    "shift-resp-SCR-1795538375790-APPROVED",
+    "leave-resp-161-APPROVED",
+    "shift-resp-SCR-1795525349638-REJECTED",
+    "shift-resp-SCR-1794762901927-APPROVED",
+    "leave-resp-121-APPROVED",
+    "leave-resp-101-REJECTED",
+    "leave-resp-81-APPROVED",
+    "leave-resp-261-APPROVED",
+    "doc-appt-441-CONFIRMED"
+  ],
+  "DOCTOR_EMAIL:rohit.ramachandra@hospital.com": [
+    "leave-resp-221-REJECTED",
+    "leave-resp-201-APPROVED",
+    "leave-resp-181-REJECTED",
+    "shift-resp-SCR-1795538375790-APPROVED",
+    "leave-resp-161-APPROVED",
+    "shift-resp-SCR-1795525349638-REJECTED",
+    "shift-resp-SCR-1794762901927-APPROVED",
+    "leave-resp-121-APPROVED",
+    "leave-resp-101-REJECTED",
+    "leave-resp-81-APPROVED",
+    "leave-resp-261-APPROVED",
+    "doc-appt-441-CONFIRMED"
   ]
 }

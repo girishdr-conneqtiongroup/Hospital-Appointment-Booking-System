@@ -233,7 +233,8 @@
     "vandhana.m@example.com": "ACTIVE",
     "admin.blr.wf@hospital.com": "ACTIVE",
     "rohan.kulkarni.wf@hospital.com": "ACTIVE",
-    "admin.dubai.ops@hospital.com": "ACTIVE"
+    "admin.dubai.ops@hospital.com": "ACTIVE",
+    "admin.mys@hospital.com": "ACTIVE"
   },
   "user_role_overrides": {},
   "managed_users": [
@@ -337,7 +338,8 @@
     "vandhana.m@example.com": "f14c36e100247bf32aa4b0a3b7cc084b:67f39cfcf17fcf026853f3273819de5af08765dbaecbf00e6b7c2e5eac315b97ca09d1d0d713dfa4a6a8df1979ea7cb22b1e4b0d510c5b7812aa4c96a1d0b21c",
     "admin.blr.wf@hospital.com": "ba023a4e52971afaaa8e19cc771c01ce:e2634d34a2c12748a0eb204fd23db08497d5b8f525ec71c41dfe8fd40b64d4240ecebfd5f5a1f4ef270cd5be56dfdebb04f172662756e93fae06155e52306225",
     "rohan.kulkarni.wf@hospital.com": "10995f59d1eed03f62f063bc66d83d09:41ac0fe37d80c295b4a1bf12b4498cd076c3cfe180c3414e3ef03a8b0a719878c90513d831ed8445794d65568ef311a26be445f0c8a0f97ec88ce3f636bda02c",
-    "admin.dubai.ops@hospital.com": "91019cc0cbe073477b8537d49a2ed797:2e51b2aa766ef733714bee748c467b84325db13448ef4a02cef60ae8008131622833c792580317b6dbe436ac8935d160ca9b40bc83f788d10fea7c295935b1f7"
+    "admin.dubai.ops@hospital.com": "91019cc0cbe073477b8537d49a2ed797:2e51b2aa766ef733714bee748c467b84325db13448ef4a02cef60ae8008131622833c792580317b6dbe436ac8935d160ca9b40bc83f788d10fea7c295935b1f7",
+    "admin.mys@hospital.com": "1937e1bc82dd7cd22825e75ca8f90dc5:91ac9824448332682ce86ef0e4beb61366335b635dfc6c78bf79e1904810130728a9aee369294dd1ab4995aa7855b768354d495390e1c436ff769e3dbd1a8253"
   },
   "security_settings": {
     "max_failed_login_attempts": 5,

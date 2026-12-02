@@ -212,5 +212,33 @@
     "patient_id": 101,
     "slot_id": 25261,
     "updated_at": "2026-11-27T11:02:26.410Z"
+  },
+  "id:95001": {
+    "consultation_mode": "FACE_TO_FACE",
+    "rescheduled_from_id": null,
+    "appointment_ref": "GBR-IN-MYS-01-95001",
+    "appointment_id": 95001,
+    "patient_id": 221,
+    "slot_id": 90003,
+    "updated_at": "2026-11-30T04:27:06.455Z",
+    "payment_status": "SUCCESS",
+    "paid_amount": 600,
+    "payment_ref": "GPAY-1796012826455",
+    "payment_method": "CASH",
+    "paid_at": "2026-11-30T04:27:06.455Z"
+  },
+  "ref:GBR-IN-MYS-01-95001": {
+    "consultation_mode": "FACE_TO_FACE",
+    "rescheduled_from_id": null,
+    "appointment_ref": "GBR-IN-MYS-01-95001",
+    "appointment_id": 95001,
+    "patient_id": 221,
+    "slot_id": 90003,
+    "updated_at": "2026-11-30T04:27:06.455Z",
+    "payment_status": "SUCCESS",
+    "paid_amount": 600,
+    "payment_ref": "GPAY-1796012826455",
+    "payment_method": "CASH",
+    "paid_at": "2026-11-30T04:27:06.455Z"
   }
 }
